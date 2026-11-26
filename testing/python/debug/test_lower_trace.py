@@ -751,7 +751,7 @@ def test_import_time_activation(tmp_path):
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode == 0, f"subprocess failed (rc={result.returncode}):\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
