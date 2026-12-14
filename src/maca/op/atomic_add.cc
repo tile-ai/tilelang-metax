@@ -32,8 +32,9 @@ namespace {
 Layout ComputeLinearLayout(const Buffer &shared_tensor) {
   Array<PrimExpr> input_size = shared_tensor->shape;
   Array<PrimExpr> forward_vars;
+  Array<Var> vars = MakeLayoutVars(input_size.size());
   for (size_t i = 0; i < input_size.size(); i++) {
-    forward_vars.push_back(InputPlaceholder(i));
+    forward_vars.push_back(vars[i]);
   }
   Array<PrimExpr> forward_index;
   for (size_t i = 0; i < input_size.size(); i++) {
@@ -42,7 +43,7 @@ Layout ComputeLinearLayout(const Buffer &shared_tensor) {
   for (size_t i = 0; i < input_size.size(); i++) {
     forward_index.push_back(FloorMod(forward_vars[i], 256));
   }
-  return Layout(input_size, forward_index);
+  return Layout(input_size, vars, forward_index);
 }
 
 For MakeSIMTLoop(const AtomicAddNode &op, arith::Analyzer *analyzer) {
