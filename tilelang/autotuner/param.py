@@ -274,10 +274,10 @@ class AutotuneResult:
         elif kernel.execution_backend == "mcrtc":
             # Save mcbin and MCRTC Python helper file
             src_lib_path = kernel.adapter.libpath
-            if not src_lib_path.endswith(".mcbin"):
+            if not src_lib_path or not src_lib_path.endswith(".mcbin"):
                 raise ValueError(f"MCRTC kernel library must use the .mcbin suffix, got: {src_lib_path}")
             kernel_py_path = os.path.join(cache_path, KERNEL_PY_PATH)
-            py_src_path = src_lib_path.replace(".mcbin", ".py")
+            py_src_path = src_lib_path[: -len(".mcbin")] + ".py"
             if verbose:
                 logger.debug(f"Saving kernel mcrtc python code to file: {kernel_py_path}")
             self._safe_write_file(kernel_py_path, "wb", lambda f: f.write(self._load_binary(py_src_path)))

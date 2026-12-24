@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 
 import torch
@@ -117,7 +118,7 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         adapter.result_idx = adapter._legalize_result_idx(result_idx)
         adapter.kernels = {}
 
-        adapter._set_cached_text_source(
+        host_kernel_source = adapter._set_cached_text_source(
             "host_func",
             "_host_kernel_source_path",
             host_kernel_source,
@@ -184,7 +185,7 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         def unique_push_back(v: tirx.Var, entry: tuple[int, int, int, int]):
             self._dynamic_symbolic_candidates_map.setdefault(v, []).append(entry)
             self._dynamic_symbolic_name_candidates_map.setdefault(v.name, []).append(entry)
-            if v in dynamic_symbolic_map or v.name in self._dynamic_symbolic_name_map:
+            if v in dynamic_symbolic_map:
                 return
             dynamic_symbolic_map[v] = entry
             self._dynamic_symbolic_name_map[v.name] = entry
@@ -218,6 +219,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         if variable in self._dynamic_symbolic_candidates_map:
             return self._dynamic_symbolic_candidates_map[variable]
         if variable.name in self._dynamic_symbolic_name_candidates_map:
+            if sum(symbol.name == variable.name for symbol in self.dynamic_symbolic_map) != 1:
+                raise KeyError(f"Dynamic symbolic variable '{variable.name}' has ambiguous name-only candidates")
             return self._dynamic_symbolic_name_candidates_map[variable.name]
         raise KeyError(f"Dynamic symbolic variable '{variable.name}' was not found in symbolic map.")
 
@@ -288,7 +291,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
             alloc_stream = output_allocation_stream(stream, device)
 
         # Allocate output tensors in their PrimFunc parameter positions.
-        with torch.cuda.stream(alloc_stream):
+        stream_ctx = torch.cuda.stream(alloc_stream) if alloc_stream is not None else nullcontext()
+        with stream_ctx:
             for i in range(len(self.params)):
                 if i in self.result_idx:
                     dtype = self.param_dtypes[i]
@@ -311,7 +315,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
 
         if stream is None:
             if torch.cuda.is_available():
-                stream = int(torch.cuda.current_stream().cuda_stream)
+                stream_device = device if (isinstance(device, int) or (device is not None and device.type == "cuda")) else None
+                stream = int(torch.cuda.current_stream(stream_device).cuda_stream)
             else:
                 stream = 0
 

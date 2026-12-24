@@ -13,9 +13,11 @@ class MCRTCKernelCache(KernelCache):
 
     def _save_so_cubin_to_disk(self, kernel: JITKernel, cache_path: str, verbose: bool = False):
         src_lib_path = kernel.adapter.libpath
+        if not src_lib_path or not src_lib_path.endswith(".mcbin"):
+            raise ValueError(f"MCRTC kernel library must use the .mcbin suffix, got: {src_lib_path}")
         kernel_py_path = os.path.join(cache_path, self.kernel_py_path)
-        src_lib_path = src_lib_path.replace(".mcbin", ".py")
+        src_py_path = src_lib_path[: -len(".mcbin")] + ".py"
         if verbose:
             self.logger.debug(f"Saving kernel mcrtc python code to file: {kernel_py_path}")
-        KernelCache._safe_write_file(kernel_py_path, "wb", lambda file: file.write(KernelCache._load_binary(src_lib_path)))
+        KernelCache._safe_write_file(kernel_py_path, "wb", lambda file: file.write(KernelCache._load_binary(src_py_path)))
         super()._save_so_cubin_to_disk(kernel, cache_path, verbose)
