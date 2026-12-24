@@ -121,29 +121,29 @@ struct MinOp_fp16x2 {
 
 struct MaxOpNan_bf16x2 {
   template <typename T> TL_DEVICE T operator()(T const &x, T const &y) const {
-    return tl::to_uint1(tl::max2_nan(tl::from_uint1<bfloat16x2>(x),
-                                     tl::from_uint1<bfloat16x2>(y)));
+    return tl::to_uint1(tl::max2_nan(tl::from_uint1<maca_bfloat162>(x),
+                                     tl::from_uint1<maca_bfloat162>(y)));
   }
 };
 
 struct MinOpNan_bf16x2 {
   template <typename T> TL_DEVICE T operator()(T const &x, T const &y) const {
-    return tl::to_uint1(tl::min2_nan(tl::from_uint1<bfloat16x2>(x),
-                                     tl::from_uint1<bfloat16x2>(y)));
+    return tl::to_uint1(tl::min2_nan(tl::from_uint1<maca_bfloat162>(x),
+                                     tl::from_uint1<maca_bfloat162>(y)));
   }
 };
 
 struct MaxOpNan_fp16x2 {
   template <typename T> TL_DEVICE T operator()(T const &x, T const &y) const {
-    return tl::to_uint1(tl::max2_nan(tl::from_uint1<float16x2>(x),
-                                     tl::from_uint1<float16x2>(y)));
+    return tl::to_uint1(
+        tl::max2_nan(tl::from_uint1<half2>(x), tl::from_uint1<half2>(y)));
   }
 };
 
 struct MinOpNan_fp16x2 {
   template <typename T> TL_DEVICE T operator()(T const &x, T const &y) const {
-    return tl::to_uint1(tl::min2_nan(tl::from_uint1<float16x2>(x),
-                                     tl::from_uint1<float16x2>(y)));
+    return tl::to_uint1(
+        tl::min2_nan(tl::from_uint1<half2>(x), tl::from_uint1<half2>(y)));
   }
 };
 
@@ -236,7 +236,7 @@ struct AllReduce {
   template <typename T> static TL_DEVICE T run(T x, T *red_buf = nullptr) {
     if constexpr (threads == scale) {
       return x;
-    } else if (full_warp) {
+    } else if constexpr (full_warp) {
       return warp_reduce(x, Reducer());
     } else {
       return butterfly_reduce_scalar(x, red_buf);
@@ -249,7 +249,7 @@ struct AllReduce {
   static TL_DEVICE void run_batch(T *x, T *red_buf = nullptr) {
     if constexpr (threads == scale) {
       return;
-    } else if (full_warp) {
+    } else if constexpr (full_warp) {
 #pragma unroll
       for (int index = 0; index < batch_size; ++index) {
         x[index] = warp_reduce(x[index], Reducer());

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common.h"
+#include <cstdint>
 
 namespace tl {
 
@@ -39,11 +40,17 @@ template <class Reducer, bool reverse, typename T, int SEG = 64>
 static TL_DEVICE void InclusiveScanLine(const T *__restrict__ src,
                                         T *__restrict__ dst, int extent,
                                         int src_stride, int dst_stride) {
+  static_assert(SEG > 0 && SEG <= 64 && (SEG & (SEG - 1)) == 0,
+                "InclusiveScanLine SEG must be a power of two in [1, 64]");
   if (extent <= 0)
     return;
 
-  constexpr unsigned long MASK = 0xFFFFFFFFFFFFFFFF;
-  const int lane = threadIdx.x % SEG;
+  constexpr uint64_t SEG_MASK =
+      (SEG == 64) ? 0xFFFFFFFFFFFFFFFFULL : ((uint64_t{1} << SEG) - 1ULL);
+  const int tid_x = static_cast<int>(threadIdx.x);
+  const uint64_t MASK =
+      (SEG == 64) ? SEG_MASK : (SEG_MASK << ((tid_x & 63) & ~(SEG - 1)));
+  const int lane = tid_x % SEG;
   T carry = Reducer::template identity<T>();
   const int num_segments = (extent + SEG - 1) / SEG;
 
@@ -55,7 +62,7 @@ static TL_DEVICE void InclusiveScanLine(const T *__restrict__ src,
 
 #pragma unroll
       for (int off = 1; off < SEG; off <<= 1) {
-        T n = __shfl_down_sync(MASK, val, off);
+        T n = __shfl_down_sync(MASK, val, off, SEG);
         if (lane < SEG - off)
           val = Reducer()(val, n);
       }
@@ -65,7 +72,7 @@ static TL_DEVICE void InclusiveScanLine(const T *__restrict__ src,
       if (idx < extent)
         dst[idx * dst_stride] = val;
 
-      carry = __shfl_sync(MASK, val, 0);
+      carry = __shfl_sync(MASK, val, 0, SEG);
     }
   } else {
     for (int seg = 0; seg < num_segments; ++seg) {
@@ -75,7 +82,7 @@ static TL_DEVICE void InclusiveScanLine(const T *__restrict__ src,
 
 #pragma unroll
       for (int off = 1; off < SEG; off <<= 1) {
-        T n = __shfl_up_sync(MASK, val, off);
+        T n = __shfl_up_sync(MASK, val, off, SEG);
         if (lane >= off)
           val = Reducer()(val, n);
       }
@@ -85,7 +92,7 @@ static TL_DEVICE void InclusiveScanLine(const T *__restrict__ src,
       if (idx < extent)
         dst[idx * dst_stride] = val;
 
-      carry = __shfl_sync(MASK, val, SEG - 1);
+      carry = __shfl_sync(MASK, val, SEG - 1, SEG);
     }
   }
 }
@@ -95,10 +102,17 @@ template <class Reducer, int threads, bool reverse = false,
 struct InclusiveScan1D {
   static_assert(threads == 1024 or threads == 512 or threads == 256 or
                 threads == 128 or threads == 64 or threads == 32);
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int N) {
-    if (threadIdx.x - thread_offset >= SEG)
+    static_assert(
+        SEG > 0 && SEG <= 64 && SEG <= threads && (SEG & (SEG - 1)) == 0,
+        "InclusiveScan1D SEG must be a power of two <= min(threads, 64)");
+    static_assert(
+        thread_offset >= 0 && thread_offset % SEG == 0,
+        "InclusiveScan1D thread_offset must be a non-negative multiple of SEG");
+    const int rel_tid = static_cast<int>(threadIdx.x) - thread_offset;
+    if (rel_tid < 0 || rel_tid >= SEG)
       return;
     InclusiveScanLine<Reducer, reverse, T, SEG>(src, dst, N, 1, 1);
   }
@@ -110,14 +124,26 @@ struct InclusiveScan2D {
   static_assert(threads == 1024 or threads == 512 or threads == 256 or
                 threads == 128 or threads == 64 or threads == 32);
   static_assert(Axis == 0 or Axis == 1);
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int H, int W, int src_stride, int dst_stride) {
+    static_assert(
+        SEG > 0 && SEG <= 64 && SEG <= threads && (SEG & (SEG - 1)) == 0 &&
+            threads % SEG == 0,
+        "InclusiveScan2D SEG must divide threads and be a power of two in "
+        "[1, 64]");
+    static_assert(
+        thread_offset >= 0 && thread_offset % SEG == 0,
+        "InclusiveScan2D thread_offset must be a non-negative multiple of SEG");
     if (H <= 0 || W <= 0)
       return;
 
+    const int rel_tid = static_cast<int>(threadIdx.x) - thread_offset;
+    if (rel_tid < 0 || rel_tid >= threads)
+      return;
+
     constexpr int TILE = threads / SEG;
-    const int item = (threadIdx.x - thread_offset) / SEG;
+    const int item = rel_tid / SEG;
 
     if constexpr (Axis == 1) {
       const int num_blocks = (H + TILE - 1) / TILE;
@@ -143,7 +169,7 @@ struct InclusiveScan2D {
 
 template <int threads, bool reverse = false, int thread_offset = 0>
 struct CumSum1D {
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int N) {
     InclusiveScan1D<ScanSumOp, threads, reverse,
@@ -154,7 +180,7 @@ struct CumSum1D {
 template <int threads, int Axis = 0, bool reverse = false,
           int thread_offset = 0>
 struct CumSum2D {
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int H, int W, int src_stride, int dst_stride) {
     InclusiveScan2D<ScanSumOp, threads, Axis, reverse,
@@ -166,7 +192,7 @@ struct CumSum2D {
 
 template <int threads, bool reverse = false, int thread_offset = 0>
 struct CumMax1D {
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int N) {
     InclusiveScan1D<ScanMaxOp, threads, reverse,
@@ -177,7 +203,7 @@ struct CumMax1D {
 template <int threads, int Axis = 0, bool reverse = false,
           int thread_offset = 0>
 struct CumMax2D {
-  template <typename T, int SEG = 64>
+  template <typename T, int SEG = (threads < 64 ? threads : 64)>
   static TL_DEVICE void run(const T *__restrict__ src, T *__restrict__ dst,
                             int H, int W, int src_stride, int dst_stride) {
     InclusiveScan2D<ScanMaxOp, threads, Axis, reverse,

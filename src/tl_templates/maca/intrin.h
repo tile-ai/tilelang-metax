@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include <assert.h>
+#include <cstdint>
 
 namespace tl {
 
@@ -23,7 +24,7 @@ TL_DEVICE int linear_thread_idx_in_block() {
 
 TL_DEVICE bool elect_one_sync() {
 #if defined(__MACA_ARCH__)
-  return (threadIdx.x % NumThreadsPerWarp) == 0;
+  return (linear_thread_idx_in_block() % NumThreadsPerWarp) == 0;
 #else
   return false;
 #endif
@@ -80,7 +81,8 @@ TL_DEVICE void warpgroup_fence_operand(float *regs, int count) {
 TL_DEVICE
 int canonical_warp_idx_sync() {
 #if defined(__MACA_ARCH__)
-  return __shfl_sync(0xffffffff, threadIdx.x / NumThreadsPerWarp, 0);
+  return __shfl_sync(
+      UINT64_MAX, detail::linear_thread_idx_in_block() / NumThreadsPerWarp, 0);
 #else
   return 0;
 #endif
@@ -106,25 +108,33 @@ template <int thread_extent> TL_DEVICE bool tl_shuffle_elect() {
     //   (1) We are in warp 0 of the block.
     //   (2) We are the elected lane in this warp.
     return canonical_warp_idx_sync() == 0 && detail::elect_one_sync();
-  } else if constexpr (thread_extent == 64) {
+  } else if constexpr (thread_extent > 0 &&
+                       thread_extent <= NumThreadsPerWarp) {
     return detail::elect_one_sync();
+  } else {
+    // General case: thread_extent > NumThreadsPerWarp.
+    // Select warps at multiples of ceil(thread_extent / NumThreadsPerWarp)
+    // so each group of `thread_extent` threads elects exactly one leader
+    // (warp_id % warp_extent == 0).
+    static_assert(thread_extent > 0,
+                  "tl_shuffle_elect requires thread_extent >= 0");
+#if defined(__MACA_ARCH__)
+    constexpr int warp_extent =
+        (thread_extent + NumThreadsPerWarp - 1) / NumThreadsPerWarp;
+    static_assert(warp_extent > 0);
+    return __shfl_sync(
+               UINT64_MAX, // full wave64 warp mask
+               (detail::linear_thread_idx_in_block() / NumThreadsPerWarp) %
+                   warp_extent, // warp index within group
+               0                // broadcast from lane 0
+               ) == 0 &&
+           // Within that group leader warp, elect exactly one lane (lane 0)
+           // to be the single representative for the group.
+           detail::elect_one_sync();
+#else
+    return false;
+#endif
   }
-  // General case: thread_extent != 0
-  // (threadIdx.x / 64) is the warp index in the block.
-  // (thread_extent / 64) is the number of warps in one group of size
-  // thread_extent. We take warp_id % num_warps_in_group to get the warp's index
-  // within the group.
-  // __shfl_sync(mask, value, srcLane): broadcast 'value' from srcLane to all
-  // lanes in the warp. Here it broadcasts the group-local warp index from lane
-  // 0. Comparing to 0 selects only the group's warp 0.
-  return __shfl_sync(UINT64_MAX, // full warp mask
-                     (threadIdx.x / 64) /
-                         (thread_extent / 64), // warp index within group
-                     0                         // take the value from lane 0
-                     ) == 0 &&
-         // Within that group leader warp, elect exactly one lane (typically
-         // lane 0) to be the single representative for the group.
-         detail::elect_one_sync();
 }
 
 template <uint32_t RegCount> TL_DEVICE void warpgroup_reg_alloc() {
