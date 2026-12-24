@@ -136,14 +136,29 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
             adapter.ir_module = func_or_mod
 
         adapter.param_dtypes = [param.torch_dtype() for param in params]
+        func = adapter.prim_func
         adapter.param_shapes = []
-        for param in params:
+        for param_idx, param in enumerate(params):
+            func_buffer_shape = None
+            if param_idx < len(func.params) and func.params[param_idx] in func.buffer_map:
+                func_buffer_shape = func.buffer_map[func.params[param_idx]].shape
             native_shape = []
-            for dim in param.shape:
+            for dim_idx, dim in enumerate(param.shape):
                 if isinstance(dim, tirx.IntImm):
                     native_shape.append(int(dim))
                 elif isinstance(dim, tirx.Var):
-                    native_shape.append(dim)
+                    # Rebind deserialized cache Vars to the live PrimFunc's Var
+                    # by (param_idx, dim_idx) so duplicate-name dynamic symbols
+                    # still resolve by Var identity after disk-cache restoration.
+                    if (
+                        func_buffer_shape is not None
+                        and dim_idx < len(func_buffer_shape)
+                        and isinstance(func_buffer_shape[dim_idx], tirx.Var)
+                        and func_buffer_shape[dim_idx].name == dim.name
+                    ):
+                        native_shape.append(func_buffer_shape[dim_idx])
+                    else:
+                        native_shape.append(dim)
                 else:
                     native_shape.append(dim)
             adapter.param_shapes.append(native_shape)

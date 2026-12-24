@@ -251,7 +251,6 @@ def test_mcrtc_include_resolution_wheel_env_and_maca_home(
     custom_tpl.mkdir()
     maca_home = tmp_path / "custom_maca_home"
     monkeypatch.setenv("TL_TEMPLATE_PATH", str(custom_tpl))
-    monkeypatch.delenv("TILELANG_TEMPLATE_PATH", raising=False)
     monkeypatch.delenv("MACA_PATH", raising=False)
     monkeypatch.setenv("MACA_HOME", str(maca_home))
 
@@ -263,7 +262,6 @@ def test_mcrtc_include_resolution_wheel_env_and_maca_home(
 
     # 2. Wheel layout: site-packages/tilelang/src (parents[1] / "src")
     monkeypatch.delenv("TL_TEMPLATE_PATH", raising=False)
-    monkeypatch.delenv("TILELANG_TEMPLATE_PATH", raising=False)
     fake_pkg_file = tmp_path / "site-packages" / "tilelang" / "contrib" / "mcrtc.py"
     fake_pkg_file.parent.mkdir(parents=True)
     fake_pkg_file.write_text("", encoding="utf-8")
@@ -599,6 +597,38 @@ def test_mcrtc_adapter_from_database_dynamic_symbols_and_device_stream(
     assert forwarded2[0][0][1] is strided_in
     assert forwarded2[0][0][2:] == (6, 6)
     assert forwarded2[0][1] == 0
+
+    # 4. Disk-cache reload with detached deserialized KernelParam Vars on an output
+    # whose shape shares a duplicate name ("M") with two distinct input Vars.
+    c_param = tirx.Var("C", "handle")
+    buf_c = types.SimpleNamespace(data=tirx.Var("C_data", "handle"), shape=[m1], strides=[], dtype=dtype_f32)
+    prim_func_cached_out = types.SimpleNamespace(
+        params=[a_param, b_param, c_param],
+        buffer_map={a_param: buf_a, b_param: buf_b, c_param: buf_c},
+        attrs={"global_symbol": "main"},
+    )
+    monkeypatch.setattr(adapter_mod, "retrieve_func_from_module", lambda _mod: prim_func_cached_out)
+    deserialized_params = [
+        types.SimpleNamespace(shape=[tirx.Var("M", "int32")], torch_dtype=lambda: torch.float32),
+        types.SimpleNamespace(shape=[tirx.Var("M", "int32")], torch_dtype=lambda: torch.float32),
+        types.SimpleNamespace(shape=[tirx.Var("M", "int32")], torch_dtype=lambda: torch.float32),
+    ]
+    adapter_cached = adapter_mod.MCRTCKernelAdapter.from_database(
+        params=deserialized_params,
+        result_idx=[2],
+        target="maca",
+        func_or_mod=types.SimpleNamespace(),
+        host_kernel_source="def call(): pass",
+        device_kernel_source="void k() {}",
+        kernel_lib_path=str(lib_file),
+    )
+    assert adapter_cached.param_shapes[2][0] is m1
+    forwarded_cached: list[tuple[tuple[Any, ...], int]] = []
+    adapter_cached._forward_from_prebuild_lib = lambda *a, stream: forwarded_cached.append((a, stream))
+    out_c = adapter_cached._wrap_forward_from_prebuild_lib(torch.empty(5), torch.empty(9), stream=0)
+    assert out_c.shape == (5,)
+    assert forwarded_cached[0][0][2] is out_c
+    assert forwarded_cached[0][0][3:] == (5, 9)
 
 
 def test_mcrtc_wrapper_var_identity_host_func_property_and_select(

@@ -12,10 +12,9 @@ MCRTC_SUCCESS = 0
 
 def _resolve_tilelang_include() -> Path:
     """Resolve TileLang's C++ template include root for both wheel and editable installs."""
-    for env_key in ("TL_TEMPLATE_PATH", "TILELANG_TEMPLATE_PATH"):
-        configured = os.environ.get(env_key)
-        if configured:
-            return Path(configured)
+    configured = os.environ.get("TL_TEMPLATE_PATH")
+    if configured:
+        return Path(configured)
 
     module_path = Path(__file__).resolve()
     # Wheel layout packages templates under site-packages/tilelang/src;
