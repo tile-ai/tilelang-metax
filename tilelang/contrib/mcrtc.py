@@ -1,11 +1,42 @@
 from __future__ import annotations
-from pathlib import Path
 
 import ctypes
+import logging
 import os
+from pathlib import Path
 
+logger = logging.getLogger(__name__)
 
 MCRTC_SUCCESS = 0
+
+
+def _resolve_tilelang_include() -> Path:
+    """Resolve TileLang's C++ template include root for both wheel and editable installs."""
+    configured = os.environ.get("TL_TEMPLATE_PATH")
+    if configured:
+        return Path(configured)
+
+    module_path = Path(__file__).resolve()
+    # Wheel layout packages templates under site-packages/tilelang/src;
+    # source/editable checkouts place them at <repo>/src.
+    for candidate in (module_path.parents[1] / "src", module_path.parents[2] / "src"):
+        if (candidate / "tl_templates").is_dir():
+            return candidate
+    for candidate in (module_path.parents[1] / "src", module_path.parents[2] / "src"):
+        if candidate.is_dir():
+            return candidate
+    return module_path.parents[2] / "src"
+
+
+def _resolve_maca_include() -> Path:
+    """Resolve the MACA SDK include directory from MACA_PATH or MACA_HOME."""
+    maca_root = os.environ.get("MACA_PATH") or os.environ.get("MACA_HOME") or "/opt/maca"
+    return Path(maca_root) / "include"
+
+
+def _check_mcrtc(result: int, action: str) -> None:
+    if result != MCRTC_SUCCESS:
+        raise RuntimeError(f"{action}: {get_mcrtc_error_string(result)}")
 
 
 def _load_mcrtc_library() -> ctypes.CDLL:
@@ -57,14 +88,14 @@ mcrtc.mcrtcDestroyProgram.restype = ctypes.c_int
 
 def get_mcrtc_error_string(result: int) -> str:
     message = mcrtc.mcrtcGetErrorString(result)
-    return message.decode("utf-8") if message else f"Unknown MCRTC error: {result}"
+    return message.decode("utf-8", errors="replace") if message else f"Unknown MCRTC error: {result}"
 
 
 def get_mcrtc_version() -> tuple[int, int]:
     major = ctypes.c_int()
     minor = ctypes.c_int()
     result = mcrtc.mcrtcVersion(ctypes.byref(major), ctypes.byref(minor))
-    assert result == MCRTC_SUCCESS, f"Failed to get MCRTC version: {get_mcrtc_error_string(result)}"
+    _check_mcrtc(result, "Failed to get MCRTC version")
     return major.value, minor.value
 
 
@@ -76,8 +107,8 @@ def compile_maca(
     """Compile MACA code with MCRTC."""
 
     file_name = "tvm_kernels"
-    tilelang_include = Path(__file__).resolve().parents[2] / "src"
-    maca_include = Path(os.environ.get("MACA_PATH", "/opt/maca")) / "include"
+    tilelang_include = _resolve_tilelang_include()
+    maca_include = _resolve_maca_include()
     final_options = ["-std=c++17", f"-I{tilelang_include}", f"-I{maca_include}"]
 
     if options:
@@ -92,23 +123,28 @@ def compile_maca(
     program = ctypes.c_void_p()
 
     result = mcrtc.mcrtcCreateProgram(ctypes.byref(program), code_bytes, bytes(file_name, "utf-8"), 0, None, None)
-    assert result == MCRTC_SUCCESS, f"Failed to create program: {get_mcrtc_error_string(result)}"
+    _check_mcrtc(result, "Failed to create program")
 
+    succeeded = False
     try:
         options_bytes = [bytes(option, "utf-8") for option in final_options]
         options_array = (ctypes.c_char_p * len(options_bytes))(*options_bytes) if options_bytes else None
         compile_result = mcrtc.mcrtcCompileProgram(program, len(options_bytes), options_array)
 
         if compile_result != MCRTC_SUCCESS:
-            msg = f"{code}\nCompilation error:\n"
+            msg = f"{code}\nCompilation error ({get_mcrtc_error_string(compile_result)}):\n"
             if verbose:
                 log_size = ctypes.c_size_t()
-                result = mcrtc.mcrtcGetProgramLogSize(program, ctypes.byref(log_size))
-                assert result == MCRTC_SUCCESS, f"Failed to get program log size: {get_mcrtc_error_string(result)}"
-                log_buffer = ctypes.create_string_buffer(log_size.value)
-                result = mcrtc.mcrtcGetProgramLog(program, log_buffer)
-                assert result == MCRTC_SUCCESS, f"Failed to get program log: {get_mcrtc_error_string(result)}"
-                msg += f"{log_buffer.value.decode('utf-8')}\n"
+                log_size_result = mcrtc.mcrtcGetProgramLogSize(program, ctypes.byref(log_size))
+                if log_size_result != MCRTC_SUCCESS:
+                    msg += f"<failed to get program log size: {get_mcrtc_error_string(log_size_result)}>\n"
+                elif log_size.value > 0:
+                    log_buffer = ctypes.create_string_buffer(log_size.value)
+                    log_result = mcrtc.mcrtcGetProgramLog(program, log_buffer)
+                    if log_result != MCRTC_SUCCESS:
+                        msg += f"<failed to get program log: {get_mcrtc_error_string(log_result)}>\n"
+                    else:
+                        msg += f"{log_buffer.value.decode('utf-8', errors='replace')}\n"
             else:
                 msg += "Turn on verbose to see the full compilation log."
             msg += f"\nOptions: {' '.join(final_options)}\n"
@@ -116,14 +152,23 @@ def compile_maca(
 
         bitcode_size = ctypes.c_size_t()
         result = mcrtc.mcrtcGetBitcodeSize(program, ctypes.byref(bitcode_size))
-        assert result == MCRTC_SUCCESS, f"Failed to get bitcode size: {get_mcrtc_error_string(result)}"
+        _check_mcrtc(result, "Failed to get bitcode size")
+        if bitcode_size.value == 0:
+            raise RuntimeError("MCRTC compilation produced empty bitcode.")
 
         result_buffer = ctypes.create_string_buffer(bitcode_size.value)
         result = mcrtc.mcrtcGetBitcode(program, result_buffer)
-        assert result == MCRTC_SUCCESS, f"Failed to get bitcode: {get_mcrtc_error_string(result)}"
+        _check_mcrtc(result, "Failed to get bitcode")
 
+        succeeded = True
         return result_buffer.raw
 
     finally:
-        result = mcrtc.mcrtcDestroyProgram(ctypes.byref(program))
-        assert result == MCRTC_SUCCESS, f"Failed to destroy program: {get_mcrtc_error_string(result)}"
+        if program.value:
+            destroy_result = mcrtc.mcrtcDestroyProgram(ctypes.byref(program))
+            if destroy_result != MCRTC_SUCCESS:
+                err_msg = f"Failed to destroy program: {get_mcrtc_error_string(destroy_result)}"
+                if not succeeded:
+                    logger.warning(err_msg)
+                else:
+                    raise RuntimeError(err_msg)

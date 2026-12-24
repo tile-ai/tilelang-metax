@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 
 import torch
@@ -117,7 +118,7 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         adapter.result_idx = adapter._legalize_result_idx(result_idx)
         adapter.kernels = {}
 
-        adapter._set_cached_text_source(
+        host_kernel_source = adapter._set_cached_text_source(
             "host_func",
             "_host_kernel_source_path",
             host_kernel_source,
@@ -135,14 +136,29 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
             adapter.ir_module = func_or_mod
 
         adapter.param_dtypes = [param.torch_dtype() for param in params]
+        func = adapter.prim_func
         adapter.param_shapes = []
-        for param in params:
+        for param_idx, param in enumerate(params):
+            func_buffer_shape = None
+            if param_idx < len(func.params) and func.params[param_idx] in func.buffer_map:
+                func_buffer_shape = func.buffer_map[func.params[param_idx]].shape
             native_shape = []
-            for dim in param.shape:
+            for dim_idx, dim in enumerate(param.shape):
                 if isinstance(dim, tirx.IntImm):
                     native_shape.append(int(dim))
                 elif isinstance(dim, tirx.Var):
-                    native_shape.append(dim)
+                    # Rebind deserialized cache Vars to the live PrimFunc's Var
+                    # by (param_idx, dim_idx) so duplicate-name dynamic symbols
+                    # still resolve by Var identity after disk-cache restoration.
+                    if (
+                        func_buffer_shape is not None
+                        and dim_idx < len(func_buffer_shape)
+                        and isinstance(func_buffer_shape[dim_idx], tirx.Var)
+                        and func_buffer_shape[dim_idx].name == dim.name
+                    ):
+                        native_shape.append(func_buffer_shape[dim_idx])
+                    else:
+                        native_shape.append(dim)
                 else:
                     native_shape.append(dim)
             adapter.param_shapes.append(native_shape)
@@ -184,7 +200,7 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         def unique_push_back(v: tirx.Var, entry: tuple[int, int, int, int]):
             self._dynamic_symbolic_candidates_map.setdefault(v, []).append(entry)
             self._dynamic_symbolic_name_candidates_map.setdefault(v.name, []).append(entry)
-            if v in dynamic_symbolic_map or v.name in self._dynamic_symbolic_name_map:
+            if v in dynamic_symbolic_map:
                 return
             dynamic_symbolic_map[v] = entry
             self._dynamic_symbolic_name_map[v.name] = entry
@@ -218,6 +234,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
         if variable in self._dynamic_symbolic_candidates_map:
             return self._dynamic_symbolic_candidates_map[variable]
         if variable.name in self._dynamic_symbolic_name_candidates_map:
+            if sum(symbol.name == variable.name for symbol in self.dynamic_symbolic_map) != 1:
+                raise KeyError(f"Dynamic symbolic variable '{variable.name}' has ambiguous name-only candidates")
             return self._dynamic_symbolic_name_candidates_map[variable.name]
         raise KeyError(f"Dynamic symbolic variable '{variable.name}' was not found in symbolic map.")
 
@@ -288,7 +306,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
             alloc_stream = output_allocation_stream(stream, device)
 
         # Allocate output tensors in their PrimFunc parameter positions.
-        with torch.cuda.stream(alloc_stream):
+        stream_ctx = torch.cuda.stream(alloc_stream) if alloc_stream is not None else nullcontext()
+        with stream_ctx:
             for i in range(len(self.params)):
                 if i in self.result_idx:
                     dtype = self.param_dtypes[i]
@@ -311,7 +330,8 @@ class MCRTCKernelAdapter(BaseKernelAdapter):
 
         if stream is None:
             if torch.cuda.is_available():
-                stream = int(torch.cuda.current_stream().cuda_stream)
+                stream_device = device if (isinstance(device, int) or (device is not None and device.type == "cuda")) else None
+                stream = int(torch.cuda.current_stream(stream_device).cuda_stream)
             else:
                 stream = 0
 
