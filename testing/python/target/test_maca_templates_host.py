@@ -717,7 +717,7 @@ int main() {
     }
   }
 
-  // 3. tl_shuffle_elect<32> must not divide by zero; elects lane 0 of each wave64
+  // 3. tl_shuffle_elect<32> must not divide by zero and must preserve 32-thread groups ({0, 32, 64, 96})
   {
     int mm = 0, ir = 0;
     std::vector<int> elected(128, 0);
@@ -726,7 +726,20 @@ int main() {
     }, &mm, &ir);
     assert(mm == 0 && ir == 0);
     for (int tid = 0; tid < 128; ++tid) {
-      assert(elected[static_cast<size_t>(tid)] == (tid % 64 == 0 ? 1 : 0));
+      assert(elected[static_cast<size_t>(tid)] == (tid % 32 == 0 ? 1 : 0));
+    }
+  }
+
+  // 3b. tl_shuffle_elect<16> preserves 16-thread sub-wave groups in a 2D block
+  {
+    int mm = 0, ir = 0;
+    std::vector<int> elected(64, 0);
+    launch_block(dim3{8, 8, 1}, [&]() {
+      elected[static_cast<size_t>(host_linear_tid())] = tl::tl_shuffle_elect<16>() ? 1 : 0;
+    }, &mm, &ir);
+    assert(mm == 0 && ir == 0);
+    for (int tid = 0; tid < 64; ++tid) {
+      assert(elected[static_cast<size_t>(tid)] == (tid % 16 == 0 ? 1 : 0));
     }
   }
 

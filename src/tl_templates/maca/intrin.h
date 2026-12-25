@@ -108,9 +108,17 @@ template <int thread_extent> TL_DEVICE bool tl_shuffle_elect() {
     //   (1) We are in warp 0 of the block.
     //   (2) We are the elected lane in this warp.
     return canonical_warp_idx_sync() == 0 && detail::elect_one_sync();
-  } else if constexpr (thread_extent > 0 &&
-                       thread_extent <= NumThreadsPerWarp) {
+  } else if constexpr (thread_extent == NumThreadsPerWarp) {
     return detail::elect_one_sync();
+  } else if constexpr (thread_extent > 0 && thread_extent < NumThreadsPerWarp) {
+    // Sub-wave group: elect one leader per logical group of `thread_extent`
+    // threads (e.g., {0, 32, 64, 96} for thread_extent == 32 in a 128-thread
+    // block) rather than collapsing to wave64 lane 0.
+#if defined(__MACA_ARCH__)
+    return (detail::linear_thread_idx_in_block() % thread_extent) == 0;
+#else
+    return false;
+#endif
   } else {
     // General case: thread_extent > NumThreadsPerWarp.
     // Select warps at multiples of ceil(thread_extent / NumThreadsPerWarp)
