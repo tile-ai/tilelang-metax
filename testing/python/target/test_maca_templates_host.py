@@ -52,6 +52,24 @@ def _compiler_supports_ubsan(cxx: str) -> bool:
         return proc.returncode == 0
 
 
+@functools.lru_cache(maxsize=4)
+def _div_by_zero_werror_flag(cxx: str) -> str | None:
+    """Return the compiler-specific -Werror flag for division-by-zero (Clang vs GCC)."""
+    with tempfile.TemporaryDirectory() as td:
+        src = pathlib.Path(td) / "probe_div0.cc"
+        obj = pathlib.Path(td) / "probe_div0.o"
+        src.write_text("int main() { return 0; }\n", encoding="utf-8")
+        for flag in ("-Werror=division-by-zero", "-Werror=div-by-zero"):
+            proc = subprocess.run(
+                [cxx, "-std=c++17", flag, "-c", str(src), "-o", str(obj)],
+                capture_output=True,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return flag
+    return None
+
+
 def _write_maca_sdk_stubs(stub_root: pathlib.Path, define_float16_fallback: bool = False) -> None:
     """Create thin host stubs for MACA SDK headers included by common.h."""
     (stub_root / "common").mkdir(parents=True, exist_ok=True)
@@ -640,7 +658,6 @@ def _compile_and_run(tmp_path: pathlib.Path, source: str, name: str) -> subproce
         "-O1",
         "-Wall",
         "-Wextra",
-        "-Werror=division-by-zero",
         "-pthread",
         "-I",
         str(stub_dir),
@@ -650,6 +667,9 @@ def _compile_and_run(tmp_path: pathlib.Path, source: str, name: str) -> subproce
         "-o",
         str(bin_file),
     ]
+    div0_flag = _div_by_zero_werror_flag(cxx)
+    if div0_flag:
+        cmd.append(div0_flag)
     if _compiler_supports_ubsan(cxx):
         cmd.extend(["-fsanitize=undefined", "-fno-sanitize-recover=all"])
 
