@@ -18,7 +18,6 @@ except ImportError:
 
 import torch
 
-torch.set_printoptions(profile="full")
 torch.random.manual_seed(0)
 
 

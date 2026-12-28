@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import os
 import subprocess
@@ -151,20 +152,8 @@ def default_compile_options(compile_flags: list[str] | None = None) -> list[str]
     return options
 
 
-@tvm_ffi.register_global_func("tvm_callback_maca_get_arch")
-def get_maca_arch(maca_path="/opt/maca"):
-    """Utility function to get the MetaX GPU architecture
-
-    Parameters
-    ----------
-    maca_path : str
-        The path to maca installation directory
-
-    Returns
-    -------
-    gpu_arch : str
-        The MetaX GPU architecture
-    """
+@functools.lru_cache(maxsize=32)
+def _detect_maca_arch(maca_path: str) -> str:
     gpu_arch = "xcore1000"
     # check if maca is installed
     if not os.path.exists(maca_path):
@@ -186,6 +175,29 @@ def get_maca_arch(maca_path="/opt/maca"):
                     using default {gpu_arch}."
         )
         return gpu_arch
+
+
+@tvm_ffi.register_global_func("tvm_callback_maca_get_arch")
+def get_maca_arch(maca_path=None):
+    """Utility function to get the MetaX GPU architecture
+
+    Parameters
+    ----------
+    maca_path : str
+        The path to maca installation directory
+
+    Returns
+    -------
+    gpu_arch : str
+        The MetaX GPU architecture
+    """
+    # When mcpu is unspecified, target canonicalization detects the GPU architecture via this callback. Use the configured MACA SDK path; otherwise detection may miss the card and silently fall back to xcore1000.
+    if maca_path is None:
+        try:
+            maca_path = find_maca_path()
+        except RuntimeError:
+            maca_path = "/opt/maca"
+    return _detect_maca_arch(maca_path)
 
 
 def find_maca_path():

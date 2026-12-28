@@ -105,21 +105,15 @@ jobs:
     strategy:
       matrix:
         runner:
-          # ROCm CI is temporarily disabled.
-          # - tags: [self-hosted, amd, gpu]
-          #   name: self-hosted-amd
-          #   # Format: [Nightly-]ROCm-<major>.<minor>[.<patch>]. E.g., "ROCm-6.4" or "Nightly-ROCm-7.0".
-          #   # Use "Nightly-" prefix to use torch nightly builds.
-          #   toolkit: Nightly-ROCm-7.2
           - tags: tilelang-metax-runner
             name: self-hosted-metax
             # Format: MACA-<major>.<minor>[.<patch>]. E.g., "MACA-3.0".
-            toolkit: MACA-3.8
+            toolkit: MACA-3.11
           - tags: [macos-latest]
             name: macos-latest
             toolkit: Metal # or Nightly-Metal
         python-version:
-          - "3.12"
+          - "3.10"
       fail-fast: false
     timeout-minutes: 120
 
@@ -149,17 +143,6 @@ jobs:
           echo "PIP_CACHE_DIR=${XDG_CACHE_HOME}/pip" | tee -a "${GITHUB_ENV}"
           echo "UV_CACHE_DIR=${XDG_CACHE_HOME}/uv" | tee -a "${GITHUB_ENV}"
           echo "PRE_COMMIT_HOME=${XDG_CACHE_HOME}/pip/.pre-commit" | tee -a "${GITHUB_ENV}"
-
-          export TILELANG_CACHE_DIR="${XDG_CACHE_HOME}/tilelang"
-          mkdir -p "${TILELANG_CACHE_DIR}"
-          echo "TILELANG_CACHE_DIR=${TILELANG_CACHE_DIR}" | tee -a "${GITHUB_ENV}"
-
-          export NO_GIT_VERSION=1
-          echo "NO_GIT_VERSION=${NO_GIT_VERSION}" | tee -a "${GITHUB_ENV}"
-
-          export TVM_FFI_CACHE_DIR="${XDG_CACHE_HOME}/tvm-ffi"
-          mkdir -p "${TVM_FFI_CACHE_DIR}"
-          echo "TVM_FFI_CACHE_DIR=${TVM_FFI_CACHE_DIR}" | tee -a "${GITHUB_ENV}"
 
           # Isolate JIT temporary artifacts per job under RUNNER_TEMP so concurrent
           # runners never collide in /tmp or exhaust a small /tmp tmpfs, and GitHub
@@ -305,22 +288,6 @@ jobs:
             echo "::warning::hipcc not found in PATH!"
           fi
 
-      - name: Set environment (MACA)
-        if: contains(matrix.runner.toolkit, 'MACA')
-        run: |
-          TOOLKIT="${{ matrix.runner.toolkit }}"
-          export UV_INDEX="http://mirrors.aliyun.com/pypi/simple"
-          export CLANG_TIDY_CMAKE_OPTIONS="${CLANG_TIDY_CMAKE_OPTIONS} -DUSE_MACA=ON"
-
-          echo "UV_INDEX=${UV_INDEX}" | tee -a "${GITHUB_ENV}"
-          echo "CLANG_TIDY_CMAKE_OPTIONS=${CLANG_TIDY_CMAKE_OPTIONS}" | tee -a "${GITHUB_ENV}"
-
-          if [[ -x "$(command -v mxcc)" ]]; then
-            echo "\$ $(command -v mxcc) --version" && mxcc --version
-          else
-            echo "::warning::mxcc not found in PATH!"
-          fi
-
       - name: Set environment (Metal)
         if: contains(matrix.runner.toolkit, 'Metal')
         run: |
@@ -360,8 +327,9 @@ jobs:
         id: setup-venv
         run: |
           set -o pipefail
+
           if [[ "${{ matrix.runner.toolkit }}" == *"MACA"* ]]; then
-            cp -rf /opt/conda/lib/python3.12/site-packages/* .venv/lib/python3.12/site-packages
+            cp -rf /opt/conda/lib/python3.10/site-packages/* .venv/lib/python3.10/site-packages
           fi
 
           uv pip install --upgrade pip setuptools wheel
@@ -446,38 +414,6 @@ jobs:
             ccache -s || true
           fi
 
-      - name: Check tilelang version label(MACA)
-        run: |
-          python -c "import tilelang; print(tilelang.__version__)"
-          ls -d .venv/lib/python3.12/site-packages/tilelang-*.dist-info
-          find "${TILELANG_CACHE_DIR}" -maxdepth 1 -mindepth 1 -type d | head
-
-      - name: Show MACA cache info
-        if: contains(matrix.runner.toolkit, 'MACA')
-        run: |
-          echo "=== MACA cache info (before tests) ==="
-          echo "date=$(date -Is)"
-          echo "HOME=$HOME"
-          echo "RUNNER_TOOL_CACHE=${RUNNER_TOOL_CACHE:-<unset>}"
-          echo "TILELANG_CACHE_DIR=${TILELANG_CACHE_DIR:-<unset>}"
-          if [ -n "${TILELANG_CACHE_DIR:-}" ]; then
-            ls -ld "${TILELANG_CACHE_DIR}" || true
-            du -sh "${TILELANG_CACHE_DIR}" || true
-            find "${TILELANG_CACHE_DIR}" -maxdepth 2 -type d 2>/dev/null | head -20
-            findmnt -T "${TILELANG_CACHE_DIR}" || df -h "${TILELANG_CACHE_DIR}" || true
-          fi
-
-      - name: Check torch dlpack extension
-        if: contains(matrix.runner.toolkit, 'MACA')
-        run: |
-          uv run --no-project python -c "
-          import torch, torch_c_dlpack_ext
-          print('exchange_api', hasattr(torch.Tensor, '__dlpack_c_exchange_api__'))
-          print('torch', torch.__version__)
-          "
-          du -sh "${TVM_FFI_CACHE_DIR}" 2>/dev/null || true
-          ls -l "${TVM_FFI_CACHE_DIR}" 2>/dev/null | head
-
       - name: Run examples with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
         if: contains(matrix.runner.toolkit, 'CUDA')
         run: |
@@ -499,9 +435,9 @@ jobs:
             uv run --no-project -m --
             pytest --verbose --color=yes --durations=0 --showlocals --cache-clear
           )
-          "${PYTEST[@]}" --maxfail=3 --numprocesses=4 \
-            --ignore ../examples/ascend \
-            --ignore=../examples/deepseek_v32/test_tilelang_example_deepseek_v32.py \
+          "${PYTEST[@]}" --maxfail=3 --numprocesses=4 --dist=worksteal \
+            --ignore=../examples/ascend \
+            --ignore=../examples/amd \
             ../examples
 
       # NVIDIA CUDA tests
@@ -531,6 +467,20 @@ jobs:
           "${PYTEST[@]}" --maxfail=3 --numprocesses=8 \
             ./python
 
+      - name: Run portable examples with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
+        if: contains(matrix.runner.toolkit, 'ROCm')
+        run: |
+          cd testing
+          PYTEST=(
+            uv run --no-project -m --
+            pytest --verbose --color=yes --durations=0 --showlocals --cache-clear
+          )
+          "${PYTEST[@]}" --maxfail=1 \
+            ../examples/seer_attention/test_block_sparse_attn_tilelang.py::test_block_sparse_attn_tilelang_rocm \
+            ../examples/topk/test_topk_tilelang.py::test_topk_tilelang_rocm \
+            ../examples/deepseek_v32/test_tilelang_example_deepseek_v32.py::test_example_sparse_mla_fwd_rocm \
+            ../examples/grouped_gemm/test_example_grouped_gemm.py::test_example_grouped_gemm_rocm
+
       # MetaXGPU MACA tests
       - name: Run MACA tests with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
         id: maca-tests
@@ -541,7 +491,7 @@ jobs:
             uv run --no-project -m --
             pytest --verbose --color=yes --durations=0 --showlocals --cache-clear
           )
-          "${PYTEST[@]}" --maxfail=3 --numprocesses=4 \
+          "${PYTEST[@]}" --maxfail=3 --numprocesses=8 --dist=worksteal \
             --ignore=./python/metal \
             --ignore=./python/issue/test_tilelang_issue_sm120_tma_smem_alignment.py \
             --ignore=./python/jit/test_tilelang_jit_cutedsl_host_codegen.py \
@@ -550,18 +500,8 @@ jobs:
             --ignore=./python/transform/test_tilelang_transform_inject_tcgen05_fence.py \
             --ignore=./python/transform/test_tilelang_transform_fuse_mbarrier_arrive_expect_tx.py \
             --ignore=./python/transform/test_tilelang_transform_lower_hopper_intrin.py \
+            --ignore=./python/tools/test_tilelang_tools_cuda_iket.py \
             ./python
-
-      - name: Show MACA cache info (after tests)
-        if: always() && contains(matrix.runner.toolkit, 'MACA')
-        run: |
-          echo "=== MACA cache info (after tests) ==="
-          echo "HOME=$HOME"
-          echo "TILELANG_CACHE_DIR=${TILELANG_CACHE_DIR:-<unset>}"
-          if [ -n "${TILELANG_CACHE_DIR:-}" ]; then
-            du -sh "${TILELANG_CACHE_DIR}" || true
-            find "${TILELANG_CACHE_DIR}" -maxdepth 2 -type d 2>/dev/null | head -20
-          fi
 
       # Apple Metal tests
       - name: Run Metal tests with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
@@ -587,8 +527,12 @@ jobs:
           fi
 
   ascend:
-    name: Ascend tests
-    if: false
+    name: Test for ${{ matrix.backend.name }}
+    if: |
+      false &&
+      github.repository_owner == 'tile-ai' &&
+      needs.lint.outputs.run_tests == 'true' &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [lint]
     strategy:
       fail-fast: false
@@ -712,7 +656,11 @@ jobs:
 
   cutedsl:
     name: Test for CuTeDSL with Python 3.12 and CUDA-auto (on self-hosted-nvidia)
-    if: false
+    if: |
+      false &&
+      github.repository_owner == 'tile-ai' &&
+      needs.lint.outputs.run_tests == 'true' &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [lint]
     runs-on: [self-hosted, nvidia]
     timeout-minutes: 120

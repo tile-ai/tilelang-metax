@@ -10,7 +10,6 @@ from test_utils_kda import compare_tensors, do_bench
 import torch
 
 torch.random.manual_seed(0)
-torch.set_printoptions(profile="full")
 
 
 def prepare_input(

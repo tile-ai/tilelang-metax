@@ -21,7 +21,6 @@ import torch
 import torch.nn.functional as F
 
 torch.random.manual_seed(0)
-torch.set_printoptions(profile="full")
 
 
 def prepare_input_fake(
