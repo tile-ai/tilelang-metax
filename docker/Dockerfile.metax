@@ -3,6 +3,7 @@ FROM cr.metax-tech.com/public-library/maca-pytorch:3.11.0.7-torch2.13-py312-ubun
 ENV USE_MACA=ON \
     MACA_EXT_MPS_MODE=1 \
     MACA_EXT_PRIORITY_QUEUE_POLICY=0x111 \
+    UV_VENV_CLEAR=1 \
     UV_NO_BUILD_ISOLATION=1 \
     CMAKE_C_COMPILER_LAUNCHER=ccache \
     CMAKE_CXX_COMPILER_LAUNCHER=ccache \
