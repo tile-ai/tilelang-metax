@@ -16,5 +16,5 @@ RUN conda install -y uv==0.13.15
 
 RUN pip install setuptools_scm
 
-RUN mkdir /.cache /.local /.metax /.triton /.tilelang /mxlog && \
-    chmod 777 /.cache /.local /.metax /.triton /.tilelang /mxlog
+RUN mkdir /.config /.cache /.local /.metax /.triton /.tilelang /mxlog && \
+    chmod 777 /.config /.cache /.local /.metax /.triton /.tilelang /mxlog

@@ -237,8 +237,9 @@ jobs:
 
           source new/bin/activate
 
-          uv pip install -v -r requirements-test.txt
+          uv pip install -r requirements-test.txt
           uv pip install -v .
+          uv pip install -v 3rdparty/tvm/3rdparty/tvm-ffi
 
       - name: Install dev branch (Baseline)
         run: |
@@ -250,14 +251,15 @@ jobs:
           cp -rf /opt/conda/lib/python3.10/site-packages/* old/lib/python3.10/site-packages
           source old/bin/activate
 
-          uv pip install -v -r requirements-test.txt
+          uv pip install -r requirements-test.txt
           uv pip install -v .
+          uv pip install -v 3rdparty/tvm/3rdparty/tvm-ffi
           rm -rf tilelang build
 
           uv venv --python "${{ matrix.python-version }}" test_regression
           cp -rf /opt/conda/lib/python3.10/site-packages/* test_regression/lib/python3.10/site-packages
           source test_regression/bin/activate
-          uv pip install -v -r requirements-test.txt
+          uv pip install -r requirements-test.txt
 
       - name: Show ccache stats
         if: always()
