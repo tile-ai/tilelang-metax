@@ -71,6 +71,10 @@ struct fp8_e8_t {
       : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
   TL_DEVICE explicit fp8_e8_t(bfloat16_t x)
       : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
+  TL_DEVICE explicit fp8_e8_t(fp8_e4_t x)
+      : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
+  TL_DEVICE explicit fp8_e8_t(fp8_e5_t x)
+      : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
   TL_DEVICE explicit fp8_e8_t(bool x) : v(x ? 0x7FU : 0x00U) {}
 
   template <typename T,
@@ -78,6 +82,18 @@ struct fp8_e8_t {
                                  !std::is_same_v<std::decay_t<T>, bool>,
                              int> = 0>
   TL_DEVICE explicit fp8_e8_t(T x) : v(__tl_cvt_integral_to_e8m0(x)) {}
+
+  template <typename T,
+            std::enable_if_t<!std::is_same_v<std::decay_t<T>, fp8_e8_t> &&
+                                 !std::is_same_v<std::decay_t<T>, half_t> &&
+                                 !std::is_same_v<std::decay_t<T>, bfloat16_t> &&
+                                 !std::is_same_v<std::decay_t<T>, fp8_e4_t> &&
+                                 !std::is_same_v<std::decay_t<T>, fp8_e5_t> &&
+                                 !std::is_arithmetic_v<std::decay_t<T>> &&
+                                 std::is_convertible_v<T, float>,
+                             int> = 0>
+  TL_DEVICE explicit fp8_e8_t(T x)
+      : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
 
   TL_DEVICE operator float() const { return __tl_cvt_e8m0_to_float(v); }
   TL_DEVICE operator half_t() const { return half_t(float(*this)); }

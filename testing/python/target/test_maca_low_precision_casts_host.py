@@ -459,6 +459,9 @@ inline __maca_fp8x2_storage_t __maca_cvt_bfloat16raw2_to_fp8x2(
 #include <cstring>
 #include "common/__clang_maca_vector_types.h"
 
+using std::isnan;
+using std::signbit;
+
 #define __device__
 #define __host__
 #define __global__
@@ -602,6 +605,18 @@ static uint32_t f32_bits(float f) {
   return b;
 }
 
+static float host_decode_e4m3fn(uint8_t b) {
+  if ((b & 0x7fu) == 0x7fu) {
+    return NAN;
+  }
+  const float sign = (b & 0x80u) ? -1.0f : 1.0f;
+  const int e = (b >> 3) & 0x0f;
+  const int m = b & 0x07;
+  const float mag = (e == 0) ? std::ldexp(static_cast<float>(m), -9)
+                             : std::ldexp(1.0f + static_cast<float>(m) / 8.0f, e - 7);
+  return std::copysign(mag, sign);
+}
+
 int main() {
   // 1. Exhaustive 65,536-input FP16 -> E4M3FN & E5M2 verification against exact RNE reference
   for (uint32_t h_bits = 0; h_bits <= 0xFFFFu; ++h_bits) {
@@ -633,24 +648,30 @@ int main() {
   // (Stub __maca_cvt_fp8*_to_halfraw* reproduces the N260 hardware E4M3 NaN/subnormal defect!)
   for (int code = 0; code < 256; ++code) {
     uint8_t b = static_cast<uint8_t>(code);
+    uint8_t b_hi = static_cast<uint8_t>(b ^ 0x80u);
     fp8_e4_t e4 = fp8_e4_t::bitcast(b);
-    float ref_f = static_cast<float>(e4);
+    float ref_f = host_decode_e4m3fn(b);
+    float ref_hi = host_decode_e4m3fn(b_hi);
 
     half h1 = __tl_cvt_fp8_to_half(b, __MACA_E4M3);
-    half2 h2 = __tl_cvt_fp8x2_to_half2(static_cast<uint16_t>(b | ((b ^ 0x80u) << 8)), __MACA_E4M3);
+    half2 h2 = __tl_cvt_fp8x2_to_half2(static_cast<uint16_t>(b | (static_cast<uint16_t>(b_hi) << 8)), __MACA_E4M3);
     maca_bfloat16 bf1 = __tl_cvt_fp8_to_bfloat16(b, __MACA_E4M3);
-    maca_bfloat162 bf2 = __tl_cvt_e4m3x2_to_bfloat162(static_cast<uint16_t>(b | ((b ^ 0x80u) << 8)));
+    maca_bfloat162 bf2 = __tl_cvt_e4m3x2_to_bfloat162(static_cast<uint16_t>(b | (static_cast<uint16_t>(b_hi) << 8)));
 
     if ((b & 0x7fu) == 0x7fu) {
+      assert(std::isnan(static_cast<float>(e4)));
       assert(std::isnan(float(h1)));
       assert(std::isnan(float(h2.x)) && std::isnan(float(h2.y)));
       assert(std::isnan(float(bf1)));
       assert(std::isnan(float(bf2.x)) && std::isnan(float(bf2.y)));
     } else {
+      assert(f32_bits(static_cast<float>(e4)) == f32_bits(ref_f));
       assert(f32_bits(float(h1)) == f32_bits(ref_f));
       assert(f32_bits(float(h2.x)) == f32_bits(ref_f));
+      assert(f32_bits(float(h2.y)) == f32_bits(ref_hi));
       assert(f32_bits(float(bf1)) == f32_bits(float(__float2bfloat16(ref_f))));
       assert(f32_bits(float(bf2.x)) == f32_bits(float(__float2bfloat16(ref_f))));
+      assert(f32_bits(float(bf2.y)) == f32_bits(float(__float2bfloat16(ref_hi))));
     }
   }
 
@@ -729,6 +750,15 @@ int main() {
   assert(fp8_e8_t(INT32_MIN).v == 0x9Eu);                // |-2^31| = 2^31 -> 127 + 31 = 158 (0x9E)
   assert(fp8_e8_t((1LL << 53) + 1LL).v == 0xB5u);        // 2^54 -> 127 + 54 = 181 (0xB5), NOT 2^53 (0xB4)!
   assert(fp8_e8_t(INT64_MIN).v == 0xBEu);                // |-2^63| = 2^63 -> 127 + 63 = 190 (0xBE)
+
+  // FP8 / FP4 wrapper -> E8M0 unambiguous construction
+  assert(fp8_e8_t(fp8_e4_t::bitcast(0x00)).v == 0x00u);
+  assert(fp8_e8_t(fp8_e4_t(1.0f)).v == 0x7Fu);
+  assert(fp8_e8_t(fp8_e4_t::bitcast(0x7F)).v == 0xFFu);
+  assert(fp8_e8_t(fp8_e5_t::bitcast(0x00)).v == 0x00u);
+  assert(fp8_e8_t(fp8_e5_t(1.0f)).v == 0x7Fu);
+  assert(fp8_e8_t(fp8_e5_t::bitcast(0x7E)).v == 0xFFu);
+  assert(fp8_e8_t(fp4_e2_t(1.0f)).v == 0x7Fu);
 
   // 2. FP4 E2M1 parity with CUDA / ROCm
   assert(f32_bits(static_cast<float>(fp4_e2_t::from_bits(0x8u))) == 0x80000000u); // -0.0f
