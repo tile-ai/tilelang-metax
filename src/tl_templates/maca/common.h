@@ -92,11 +92,14 @@ using float32x2 = __attribute__((__vector_size__(2 * sizeof(float)))) float;
 
 typedef
     __attribute__((__vector_size__(4 * sizeof(short)))) short bfloat16x4_vec;
+typedef
+    __attribute__((__vector_size__(8 * sizeof(short)))) short bfloat16x8_vec;
 
 using int32x2 = __attribute__((__vector_size__(2 * sizeof(int)))) int;
 using int32x4 = __attribute__((__vector_size__(4 * sizeof(int)))) int;
 using float32x4 = __attribute__((__vector_size__(4 * sizeof(float)))) float;
 using float32x16 = __attribute__((__vector_size__(16 * sizeof(float)))) float;
+using float32x32 = __attribute__((__vector_size__(32 * sizeof(float)))) float;
 using float64x4 = __attribute__((__vector_size__(4 * sizeof(double)))) double;
 using int8x4 = __attribute__((__vector_size__(4 * sizeof(int8_t)))) int8_t;
 
@@ -584,10 +587,12 @@ TL_DEVICE int4_t make_int4(short x0, short x1, short y0, short y1, short z0,
   return result;
 }
 
-// Pack four char values.
+// Pack four unsigned char values without signed-promotion shift UB.
 TL_DEVICE unsigned int make_uint(unsigned char x0, unsigned char x1,
                                  unsigned char x2, unsigned char x3) {
-  return (x3 << 24) | (x2 << 16) | (x1 << 8) | x0;
+  return (static_cast<unsigned int>(x3) << 24U) |
+         (static_cast<unsigned int>(x2) << 16U) |
+         (static_cast<unsigned int>(x1) << 8U) | static_cast<unsigned int>(x0);
 }
 
 template <typename T> TL_DEVICE unsigned int pack_b8x4(T x0, T x1, T x2, T x3) {
@@ -1174,22 +1179,24 @@ template <int LaneMask, typename T> TL_DEVICE T shfl_xor_imm(T val) {
 
 template <typename T>
 TL_DEVICE T shfl_xor_sync_fallback(uint64_t mask, T val, int laneMask) {
-  return __shfl_xor_sync(mask, val, laneMask);
-}
-
-template <>
-TL_DEVICE half_t shfl_xor_sync_fallback(uint64_t mask, half_t val,
-                                        int laneMask) {
-  float f = static_cast<float>(val);
-  float r = __shfl_xor_sync(mask, f, laneMask);
-  return half_t(r);
-}
-
-template <>
-TL_DEVICE uint1 shfl_xor_sync_fallback(uint64_t mask, uint1 val, int laneMask) {
-  unsigned long raw = static_cast<unsigned long>(val.x);
-  unsigned long result = __shfl_xor_sync(mask, raw, laneMask);
-  return uint1{static_cast<unsigned int>(result)};
+  static_assert(sizeof(T) <= 2 * sizeof(uint32_t),
+                "shfl_xor_sync_fallback supports types up to 8 bytes");
+  if constexpr (sizeof(T) <= sizeof(uint32_t)) {
+    uint32_t bits = 0;
+    __builtin_memcpy(&bits, &val, sizeof(T));
+    bits = __shfl_xor_sync(mask, bits, laneMask);
+    T out;
+    __builtin_memcpy(&out, &bits, sizeof(T));
+    return out;
+  } else {
+    uint32_t bits[2];
+    __builtin_memcpy(bits, &val, sizeof(T));
+    bits[0] = __shfl_xor_sync(mask, bits[0], laneMask);
+    bits[1] = __shfl_xor_sync(mask, bits[1], laneMask);
+    T out;
+    __builtin_memcpy(&out, bits, sizeof(T));
+    return out;
+  }
 }
 
 template <typename T>
@@ -1252,6 +1259,25 @@ TL_DEVICE unsigned long long pack_float2_as_uint64(float a, float b) {
 // Pack two half_t into a uint1
 TL_DEVICE uint1 pack_half2(half_t a, half_t b) {
   return __pack_half2(static_cast<__half>(a), static_cast<__half>(b));
+}
+
+// Pack four half_t values into one 64-bit unsigned integer (for ulonglong3/4).
+TL_DEVICE unsigned long long pack_float16x4(half_t x0, half_t x1, half_t x2,
+                                            half_t x3) {
+  unsigned long long lo = static_cast<unsigned long long>(__pack_half2(x0, x1));
+  unsigned long long hi = static_cast<unsigned long long>(__pack_half2(x2, x3));
+  return lo | (hi << 32U);
+}
+
+// Pack four bfloat16_t values into one 64-bit unsigned integer (for
+// ulonglong3/4).
+TL_DEVICE unsigned long long pack_bfloat16x4(bfloat16_t x0, bfloat16_t x1,
+                                             bfloat16_t x2, bfloat16_t x3) {
+  unsigned long long lo =
+      static_cast<unsigned long long>(__pack_maca_bfloat162(x0, x1));
+  unsigned long long hi =
+      static_cast<unsigned long long>(__pack_maca_bfloat162(x2, x3));
+  return lo | (hi << 32U);
 }
 
 // Helper to extract half_t from float16x2 (which uses _Float16)

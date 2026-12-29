@@ -141,8 +141,8 @@ def test_ballot_sync():
     kernel(b)
     # All lanes read the same ballot value; bit 0 must be set (lane 0 had pred=1)
     assert int(b[0]) & 1, f"Expected bit 0 set in ballot result, got {int(b[0]):#018x}"
-    # upper 32 bits must be zero on CUDA (32-wide warp)
-    assert (int(b[0]) >> 32) == 0, f"Expected upper 32 bits zero on CUDA, got {int(b[0]):#018x}"
+    # upper 32 bits must be zero when only 32 threads are launched
+    assert (int(b[0]) >> 32) == 0, f"Expected upper 32 bits zero, got {int(b[0]):#018x}"
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +534,51 @@ def test_any_sync_preserves_nonzero_wide_integer_predicate():
     out.zero_()
     kernel()(a, out)
     assert out.item() == 0, f"any_sync returned nonzero for an all-zero int64 predicate: got {out.item()}"
+
+
+@tilelang.testing.requires_cuda
+def test_full_warp_upper_lane_vote_and_fns():
+    """Verify full-warp upper lanes (lane 31 on 32-wide CUDA, lanes 32..63 on 64-wide MACA)."""
+    is_maca = tilelang.testing._check_is_maca()
+    warp_lanes = {False: 32, True: 64}[is_maca]
+    fns_mask_dtype = {False: "uint32", True: "uint64"}[is_maca]
+    half_lane = warp_lanes // 2
+    target_lane = warp_lanes - 19
+    full_mask = (1 << warp_lanes) - 1
+    top_bit_mask = 1 << (warp_lanes - 1)
+    upper_half_mask = full_mask ^ ((1 << half_lane) - 1)
+
+    @tilelang.jit
+    def kernel():
+        @T.prim_func
+        def main(Out: T.Tensor((6,), "int64")):
+            with T.Kernel(1, threads=warp_lanes):
+                tx = T.get_thread_binding()
+                b_upper = T.ballot(tx >= half_lane)
+                b_target = T.ballot_sync(tx == target_lane, mask=full_mask)
+                any_hi = T.any_sync(tx == (warp_lanes - 1), mask=top_bit_mask)
+                all_hi = T.all_sync(tx >= half_lane, mask=upper_half_mask)
+                fns_hi = T.__fns(T.cast(b_upper, fns_mask_dtype), 0, 4)
+                # Negative int32 mask with bit 31 set must NOT sign-extend into bits 32..63
+                fns_i32_msb = T.__fns(T.int32(-0x80000000), 31, 2)
+                Out[0] = T.cast(b_upper, "int64")
+                Out[1] = T.cast(b_target, "int64")
+                Out[2] = T.cast(any_hi, "int64")
+                Out[3] = T.cast(all_hi, "int64")
+                Out[4] = T.cast(fns_hi, "int64")
+                Out[5] = T.cast(fns_i32_msb, "int64")
+
+        return main
+
+    out = torch.zeros((6,), dtype=torch.int64, device="cuda")
+    kernel()(out)
+    vals = [int(v) for v in out.cpu().tolist()]
+    assert (vals[0] & full_mask) == upper_half_mask
+    assert (vals[1] & full_mask) == (1 << target_lane)
+    assert vals[2] != 0
+    assert vals[3] != 0
+    assert vals[4] == half_lane + 3
+    assert vals[5] == -1
 
 
 if __name__ == "__main__":

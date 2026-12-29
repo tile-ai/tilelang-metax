@@ -100,28 +100,45 @@ public:
                                           index_info->dst_index)) {
         return Optional<Stmt>();
       }
-      int64_t expval;
-      if (const int64_t *val_ptr = as_const_int(store->buffer->shape.back())) {
-        expval = __builtin_ctzll(*val_ptr) - 1;
-      } else {
-        LOG(FATAL) << "Expected a constant shape, but got dynamic shape!";
-      }
-      // xor 8x8
-      TxXorMutator mutator(expval - 2, 3);
-      Array<PrimExpr> newload_indices, newstore_indices;
-      for (const auto &idx : store->indices) {
-        newstore_indices.push_back(mutator(idx));
-      }
+      // Only apply the 8x8 thread-index XOR swizzle when the matching shared
+      // memory layout pass (`tl.enable_async_copy_swizzle`) is enabled AND the
+      // trailing buffer extent is a constant power of two >= 64 (so
+      // `shift = ctz(extent) - 3 >= 3`, making `tx ^ ((tx >> shift) & 7)` a
+      // bijection). When predicated, mutate the predicate in lockstep so the
+      // bounds guard checks the exact swizzled index being loaded.
+      bool enable_async_copy_swizzle =
+          tvm::transform::PassContext::Current()
+              ->GetConfig<Bool>(kEnableAsyncCopySwizzle, Bool(false))
+              .value();
+      const int64_t *val_ptr = as_const_int(store->buffer->shape.back());
+      const bool can_apply_tx_xor_swizzle =
+          enable_async_copy_swizzle && val_ptr != nullptr && *val_ptr >= 64 &&
+          ((*val_ptr & (*val_ptr - 1)) == 0);
 
-      for (const auto &idx : load->indices) {
-        newload_indices.push_back(mutator(idx));
+      Array<PrimExpr> newload_indices = load->indices;
+      Array<PrimExpr> newstore_indices = store->indices;
+      PrimExpr new_predicate = predicate_value;
+      if (can_apply_tx_xor_swizzle) {
+        int expval = __builtin_ctzll(static_cast<uint64_t>(*val_ptr)) - 1;
+        TxXorMutator mutator(expval - 2, 3);
+        newload_indices.clear();
+        newstore_indices.clear();
+        for (const auto &idx : store->indices) {
+          newstore_indices.push_back(mutator(idx));
+        }
+        for (const auto &idx : load->indices) {
+          newload_indices.push_back(mutator(idx));
+        }
+        if (predicated && new_predicate.defined()) {
+          new_predicate = mutator(new_predicate);
+        }
       }
       return MakeMemcpyAsyncStmtFromLoads(
           store,
           /*dst_base_load=*/BufferLoad(store->buffer, newstore_indices),
           /*src_base_load=*/BufferLoad(load->buffer, newload_indices),
           /*num_elems=*/index_info->per_access_num_elems,
-          /*total_bytes=*/index_info->total_bytes, predicated, predicate_value);
+          /*total_bytes=*/index_info->total_bytes, predicated, new_predicate);
     }
 
     Optional<Array<PrimExpr>> src_base_indices =
