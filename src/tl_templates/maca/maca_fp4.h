@@ -18,7 +18,7 @@ TL_DEVICE float decode_fp4_e2m1(unsigned char bits) {
   // e2m1: bias=1, no inf/nan encoding.
   if (exponent == 0U) {
     if (mantissa == 0U) {
-      return 0.0f;
+      return (bits & 0x8U) ? -0.0f : 0.0f;
     }
     // subnormal: sign * 0.5
     return sign * 0.5f;
@@ -30,11 +30,18 @@ TL_DEVICE float decode_fp4_e2m1(unsigned char bits) {
 }
 
 TL_DEVICE unsigned char encode_fp4_e2m1(float x) {
-  if (x == 0.0f) {
-    return signbit(x) ? 0x8U : 0x0U;
+  uint32_t bits;
+  __builtin_memcpy(&bits, &x, sizeof(bits));
+  // E2M1 has no NaN encoding; match CUDA's __nv_cvt_float_to_fp4 by mapping
+  // NaN of either sign to +6.0 (0x7).
+  if ((bits & 0x7FFFFFFFU) > 0x7F800000U) {
+    return 0x7U;
+  }
+  if ((bits & 0x7FFFFFFFU) == 0U) {
+    return (bits & 0x80000000U) ? 0x8U : 0x0U;
   }
 
-  const bool neg = signbit(x);
+  const bool neg = (bits & 0x80000000U) != 0U;
   float ax = fabsf(x);
 
   // Saturate to maximum finite representable value: 6.0
@@ -72,17 +79,29 @@ struct fp4_e2_t {
   unsigned char __x;
 
   TL_DEVICE fp4_e2_t() = default;
-  TL_DEVICE explicit fp4_e2_t(unsigned char x) : __x(x & 0x0FU) {}
-  TL_DEVICE explicit fp4_e2_t(float x) : __x(tl::detail::encode_fp4_e2m1(x)) {}
-  TL_DEVICE explicit fp4_e2_t(double x)
+
+  // Numeric conversion from any scalar (float, double, half_t, bfloat16_t, or
+  // integer), matching CUDA's __nv_fp4_e2m1 and HIP's fp4_e2_t so generated
+  // `(fp4_e2_t)x` casts convert numerically rather than truncating integers to
+  // raw E2M1 nibbles.
+  template <typename T, typename = std::enable_if_t<
+                            !std::is_same_v<std::decay_t<T>, fp4_e2_t>>>
+  TL_DEVICE explicit fp4_e2_t(T x)
       : __x(tl::detail::encode_fp4_e2m1(static_cast<float>(x))) {}
-  TL_DEVICE explicit fp4_e2_t(half_t x)
-      : __x(tl::detail::encode_fp4_e2m1(static_cast<float>(x))) {}
-  TL_DEVICE explicit fp4_e2_t(bfloat16_t x)
-      : __x(tl::detail::encode_fp4_e2m1(static_cast<float>(x))) {}
+
+  TL_DEVICE static fp4_e2_t from_bits(unsigned char bits) {
+    fp4_e2_t value;
+    value.__x = static_cast<unsigned char>(bits & 0x0FU);
+    return value;
+  }
+
+  TL_DEVICE static fp4_e2_t bitcast(unsigned char bits) {
+    return from_bits(bits);
+  }
 
   TL_DEVICE operator float() const { return tl::detail::decode_fp4_e2m1(__x); }
   TL_DEVICE operator half_t() const { return half_t(float(*this)); }
+  TL_DEVICE operator bfloat16_t() const { return bfloat16_t(float(*this)); }
 };
 
 class fp4_e2_2_t {
@@ -93,10 +112,10 @@ public:
   TL_DEVICE explicit fp4_e2_2_t(unsigned char data) : __x(data) {}
 
   TL_DEVICE fp4_e2_t x() const {
-    return fp4_e2_t(static_cast<unsigned char>(__x & 0x0FU));
+    return fp4_e2_t::from_bits(static_cast<unsigned char>(__x & 0x0FU));
   }
   TL_DEVICE fp4_e2_t y() const {
-    return fp4_e2_t(static_cast<unsigned char>((__x >> 4U) & 0x0FU));
+    return fp4_e2_t::from_bits(static_cast<unsigned char>((__x >> 4U) & 0x0FU));
   }
 
   TL_DEVICE void set_x(fp4_e2_t val) {

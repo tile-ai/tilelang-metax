@@ -5,73 +5,92 @@ using fp8_e4_t = tl::fp8_e4_t;
 using fp8_e5_t = tl::fp8_e5_t;
 
 TL_DEVICE bool operator==(fp8_e4_t lhs, fp8_e4_t rhs) {
-  return lhs.v.__x == rhs.v.__x;
+  return static_cast<float>(lhs) == static_cast<float>(rhs);
 }
 
 TL_DEVICE bool operator!=(fp8_e4_t lhs, fp8_e4_t rhs) {
-  return lhs.v.__x != rhs.v.__x;
+  return static_cast<float>(lhs) != static_cast<float>(rhs);
 }
 
 TL_DEVICE bool operator==(fp8_e5_t lhs, fp8_e5_t rhs) {
-  return lhs.v.__x == rhs.v.__x;
+  return static_cast<float>(lhs) == static_cast<float>(rhs);
 }
 
 TL_DEVICE bool operator!=(fp8_e5_t lhs, fp8_e5_t rhs) {
-  return lhs.v.__x != rhs.v.__x;
+  return static_cast<float>(lhs) != static_cast<float>(rhs);
 }
 
+TL_DEVICE float __tl_cvt_e8m0_to_float(const unsigned char src);
 TL_DEVICE unsigned char __tl_cvt_float_to_e8m0(const float src);
 TL_DEVICE unsigned char __tl_cvt_double_to_e8m0(const double src);
 TL_DEVICE unsigned char __tl_cvt_int_to_e8m0(const int src);
 
+template <typename T,
+          std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>,
+                           int> = 0>
+TL_DEVICE unsigned char __tl_cvt_integral_to_e8m0(T val) {
+  using U = std::make_unsigned_t<T>;
+  U mag;
+  if constexpr (std::is_signed_v<T>) {
+    mag = (val < 0) ? static_cast<U>(U(0) - static_cast<U>(val))
+                    : static_cast<U>(val);
+  } else {
+    mag = val;
+  }
+  if (mag == 0) {
+    return 0U;
+  }
+  int log2_floor = 63 - __builtin_clzll(static_cast<unsigned long long>(mag));
+  int e8 = 127 + log2_floor + (((mag & (mag - 1)) != 0) ? 1 : 0);
+  return static_cast<unsigned char>(e8 > 254 ? 0xFEU : e8);
+}
+
+// E8M0 (float8_e8m0fnu): unbiased power-of-two exponent with bias 127;
+// 0x00 encodes 2^-127, 0xFE encodes 2^127, and 0xFF encodes NaN.
+// Numeric conversions mirror CUDA's __nv_fp8_e8m0 (cudaRoundPosInf,
+// __NV_SATFINITE). Use bitcast / from_bits when constructing from raw storage.
 struct fp8_e8_t {
   using value_t = unsigned char;
   value_t v;
 
   TL_DEVICE constexpr fp8_e8_t() : v{} {}
 
-  // construct from underlying storage
-  TL_DEVICE explicit fp8_e8_t(value_t x) : v(x) {}
+  TL_DEVICE static constexpr fp8_e8_t bitcast(value_t raw) {
+    fp8_e8_t result;
+    result.v = raw;
+    return result;
+  }
 
-  TL_DEVICE explicit fp8_e8_t(int x) : v(__tl_cvt_int_to_e8m0(x)) {}
+  TL_DEVICE static constexpr fp8_e8_t from_bits(value_t raw) {
+    return bitcast(raw);
+  }
+
   TL_DEVICE explicit fp8_e8_t(float x) : v(__tl_cvt_float_to_e8m0(x)) {}
   TL_DEVICE explicit fp8_e8_t(double x) : v(__tl_cvt_double_to_e8m0(x)) {}
+  TL_DEVICE explicit fp8_e8_t(half_t x)
+      : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
+  TL_DEVICE explicit fp8_e8_t(bfloat16_t x)
+      : v(__tl_cvt_float_to_e8m0(static_cast<float>(x))) {}
+  TL_DEVICE explicit fp8_e8_t(bool x) : v(x ? 0x7FU : 0x00U) {}
 
-  // allow construction from types that can initialize the storage (e.g. int)
-  template <class T,
-            std::enable_if_t<!std::is_same_v<std::decay_t<T>, fp8_e8_t> &&
-                                 std::is_constructible_v<value_t, T>,
+  template <typename T,
+            std::enable_if_t<std::is_integral_v<std::decay_t<T>> &&
+                                 !std::is_same_v<std::decay_t<T>, bool>,
                              int> = 0>
-  TL_DEVICE explicit fp8_e8_t(T &&x)
-      : v(static_cast<value_t>(std::forward<T>(x))) {}
+  TL_DEVICE explicit fp8_e8_t(T x) : v(__tl_cvt_integral_to_e8m0(x)) {}
 
-  // assignment from underlying storage
-  TL_DEVICE fp8_e8_t &operator=(value_t x) {
-    v = x;
-    return *this;
-  }
-
-  // implicit cast back to underlying storage when needed
-  TL_DEVICE operator value_t() const { return v; }
-
-private:
-  template <class To, class = void>
-  struct is_static_castable : std::false_type {};
-  template <class To>
-  struct is_static_castable<
-      To, std::void_t<decltype(static_cast<To>(std::declval<value_t>()))>>
-      : std::true_type {};
-
-public:
-  template <class To,
-            std::enable_if_t<!std::is_same_v<std::decay_t<To>, value_t> &&
-                                 !std::is_same_v<std::decay_t<To>, fp8_e8_t> &&
-                                 is_static_castable<To>::value,
-                             int> = 0>
-  TL_DEVICE operator To() const {
-    return static_cast<To>(v);
-  }
+  TL_DEVICE operator float() const { return __tl_cvt_e8m0_to_float(v); }
+  TL_DEVICE operator half_t() const { return half_t(float(*this)); }
+  TL_DEVICE operator bfloat16_t() const { return bfloat16_t(float(*this)); }
 };
+
+TL_DEVICE bool operator==(fp8_e8_t lhs, fp8_e8_t rhs) {
+  return static_cast<float>(lhs) == static_cast<float>(rhs);
+}
+
+TL_DEVICE bool operator!=(fp8_e8_t lhs, fp8_e8_t rhs) {
+  return static_cast<float>(lhs) != static_cast<float>(rhs);
+}
 
 struct __MACA_ALIGN__(2) fp8_e4_2_t {
   fp8_e4_t x;
@@ -411,71 +430,74 @@ __tl_cvt_fp8x2_to_float2(const __maca_fp8x2_storage_t x,
   return result;
 }
 
-// e4m3x2 -> half2
-// Software implementation for E4M3FN to ensure correct denormal handling
+// Helper: E4M3FN byte -> IEEE-754 FP16 raw bits.
+// The MACA SDK's __maca_cvt_fp8*_to_halfraw* mishandles E4M3FN subnormals and
+// 0x7F/0xFF NaN encodings, so all E4M3FN -> FP16/BF16 paths decode in software.
+static TL_DEVICE uint16_t __tl_cvt_e4m3_bits_to_half_bits(unsigned char bits) {
+  uint16_t sign = (bits & 0x80U) ? 0x8000U : 0U;
+  uint16_t exp4 = (bits >> 3U) & 0x0FU;
+  uint16_t man3 = bits & 0x07U;
+
+  if ((bits & 0x7FU) == 0x7FU) {
+    return 0x7FFFU; // FP16 canonical quiet NaN
+  }
+
+  if (exp4 == 0U) {
+    if (man3 == 0U) {
+      return sign;
+    }
+    uint16_t scale = static_cast<uint16_t>(man3 << 6U);
+    int msb_pos = 0;
+    uint16_t temp = scale;
+    while (temp > 1U) {
+      temp >>= 1U;
+      msb_pos++;
+    }
+    uint16_t fp16_exp = static_cast<uint16_t>(msb_pos);
+    uint16_t fp16_man =
+        static_cast<uint16_t>(((scale - (1U << msb_pos)) * 1024U) >> msb_pos);
+    return static_cast<uint16_t>(sign | (fp16_exp << 10U) |
+                                 (fp16_man & 0x03FFU));
+  }
+
+  uint16_t fp16_exp = static_cast<uint16_t>(exp4 + 8U);
+  uint16_t fp16_man = static_cast<uint16_t>(man3 << 7U);
+  if (fp16_exp >= 31U) {
+    return static_cast<uint16_t>(sign | 0x7C00U);
+  }
+  return static_cast<uint16_t>(sign | (fp16_exp << 10U) | fp16_man);
+}
+
+// Helper: E5M2 byte -> IEEE-754 FP16 raw bits.
+static TL_DEVICE uint16_t __tl_cvt_e5m2_bits_to_half_bits(unsigned char bits) {
+  uint16_t sign = (bits & 0x80U) ? 0x8000U : 0U;
+  uint16_t be = static_cast<uint16_t>(static_cast<uint16_t>(bits) << 8U);
+  uint16_t exponent = be & 0x7C00U;
+  uint16_t mantissa = be & 0x0300U;
+  if (exponent == 0x7C00U && mantissa != 0U) {
+    mantissa |= 0x0200U; // Quiet NaN
+  }
+  return static_cast<uint16_t>(sign | exponent | mantissa);
+}
+
+// e4m3x2 / e5m2x2 -> half2
 TL_DEVICE half2
 __tl_cvt_fp8x2_to_half2(const __maca_fp8x2_storage_t x,
                         const __maca_fp8_interpretation_t fp8_interpretation) {
-  // Extract low and high bytes
   const unsigned char lo = static_cast<unsigned char>(x & 0xff);
   const unsigned char hi = static_cast<unsigned char>((x >> 8) & 0xff);
 
-  // Helper: E4M3 -> FP16 bits
-  auto cvt_e4m3_bits = [](unsigned char bits) -> uint16_t {
-    uint16_t sign = (bits & 0x80) ? 0x8000U : 0U;
-    uint16_t exp4 = (bits >> 3) & 0x0FU;
-    uint16_t man3 = bits & 0x07U;
-
-    if ((bits & 0x7F) == 0x7F) {
-      return 0x7FFFU; // FP16 canonical NaN
-    }
-
-    if (exp4 == 0) {
-      if (man3 == 0) {
-        return sign;
-      }
-      uint16_t scale = man3 << 6;
-      int msb_pos = 0;
-      uint16_t temp = scale;
-      while (temp > 1) {
-        temp >>= 1;
-        msb_pos++;
-      }
-      uint16_t fp16_exp = msb_pos;
-      uint16_t fp16_man = ((scale - (1U << msb_pos)) * 1024) >> msb_pos;
-      return sign | (fp16_exp << 10) | (fp16_man & 0x03FF);
-    }
-
-    uint16_t fp16_exp = exp4 + 8;
-    uint16_t fp16_man = man3 << 7;
-    if (fp16_exp >= 31) {
-      return sign | 0x7C00U;
-    }
-    return sign | (fp16_exp << 10) | fp16_man;
-  };
-
-  // Helper: E5M2 -> FP16 bits (simple bit manipulation, SDK is correct for
-  // E5M2)
-  auto cvt_e5m2_bits = [](unsigned char bits) -> uint16_t {
-    uint16_t sign = (bits & 0x80) ? 0x8000U : 0U;
-    uint16_t be = static_cast<uint16_t>(bits) << 8;
-    uint16_t exponent = be & 0x7C00U;
-    uint16_t mantissa = be & 0x0300U;
-    if (exponent == 0x7C00U && mantissa != 0) {
-      mantissa |= 0x0200U; // Quiet NaN
-    }
-    return sign | exponent | mantissa;
-  };
-
   __half2_raw raw;
   if (fp8_interpretation == __MACA_E4M3) {
-    raw.x = cvt_e4m3_bits(lo);
-    raw.y = cvt_e4m3_bits(hi);
+    raw.x = __tl_cvt_e4m3_bits_to_half_bits(lo);
+    raw.y = __tl_cvt_e4m3_bits_to_half_bits(hi);
   } else {
-    raw.x = cvt_e5m2_bits(lo);
-    raw.y = cvt_e5m2_bits(hi);
+    raw.x = __tl_cvt_e5m2_bits_to_half_bits(lo);
+    raw.y = __tl_cvt_e5m2_bits_to_half_bits(hi);
   }
-  return *reinterpret_cast<half2 *>(&raw);
+  half2 out;
+  __builtin_memcpy(&out, &raw, sizeof(out));
+  return out;
 }
 
 // Helper: Convert a single FP16 (as uint16_t bits) to E4M3FN byte.
@@ -499,10 +521,12 @@ static TL_DEVICE unsigned char __tl_cvt_half_bits_to_e4m3_fn(uint16_t h) {
     }
     // FP16 denormal to float, then convert
     // This is slow but correct for edge cases
-    float f = __half2float(*reinterpret_cast<const half *>(&h));
+    half h_val;
+    __builtin_memcpy(&h_val, &h, sizeof(h_val));
+    float f = __half2float(h_val);
     // Convert via float
-    uint32_t bits = *reinterpret_cast<uint32_t *>(&f);
-    uint32_t sign_f = bits & 0x80000000U;
+    uint32_t bits;
+    __builtin_memcpy(&bits, &f, sizeof(bits));
     int32_t exp_f = static_cast<int32_t>((bits >> 23) & 0xFF) - 127;
     uint32_t man_f = bits & 0x007FFFFFU;
 
@@ -527,8 +551,8 @@ static TL_DEVICE unsigned char __tl_cvt_half_bits_to_e4m3_fn(uint16_t h) {
     if (exp4 <= 0) {
       return static_cast<unsigned char>(sign >> 8);
     }
-    if (exp4 >= 15) {
-      // Saturate to max finite value (no infinity in E4M3FN)
+    if (exp4 > 15 || (exp4 == 15 && man3 >= 7)) {
+      // Saturate to max finite value (no infinity in E4M3FN; 0x7F/0xFF is NaN)
       return static_cast<unsigned char>((sign >> 8) | 0x7E);
     }
     return static_cast<unsigned char>((sign >> 8) | ((exp4 << 3) & 0x78) |
@@ -618,8 +642,10 @@ static TL_DEVICE unsigned char __tl_cvt_half_bits_to_e4m3_fn(uint16_t h) {
     }
   }
 
-  // Check for overflow after rounding
-  if (exp4 >= 15) {
+  // Check for overflow after rounding.
+  // In E4M3FN, exp4 == 15 with man3 in [0, 6] encodes valid finite normals
+  // [256, 448]; only (exp4 == 15 && man3 == 7) or exp4 > 15 saturates to 448.
+  if (exp4 > 15 || (exp4 == 15 && man3 >= 7)) {
     // Saturate to max finite value (no infinity in E4M3FN)
     return static_cast<unsigned char>((sign >> 8) | 0x7E);
   }
@@ -644,19 +670,9 @@ static TL_DEVICE unsigned char __tl_cvt_half_bits_to_e5m2(uint16_t h) {
     if (man_h == 0) {
       return static_cast<unsigned char>(sign >> 8); // Zero
     }
-    // FP16 denormal values are very small, most will underflow to E5M2 zero
-    // E5M2 denormal range: 2^-16 to 2^-15 * (1 + 3/4) ≈ 2^-16 to 1.75*2^-15
-    // FP16 denormal range: 2^-24 to ~2^-15
-    // Only FP16 denormals with value >= 2^-16 can be represented
-    // That means man_h * 2^-24 >= 2^-16 -> man_h >= 2^8 = 256
-    if (man_h < 256) {
-      // Underflow to zero
-      return static_cast<unsigned char>(sign >> 8);
-    }
-    // Convert FP16 denormal to E5M2 denormal
-    // value = man_h * 2^-24 = man2 * 2^-16
-    // man2 = man_h * 2^-8 = man_h >> 8
-    // But we need to round properly
+    // Convert FP16 denormal to E5M2 denormal with RNE rounding:
+    // man_h in [1, 128] rounds to 0 (128 is the half-way tie to even 0),
+    // while man_h in [129, 255] (> 0.5 * 2^-16) rounds up to man2 = 1 (2^-16).
     uint32_t man2 = man_h >> 8;
     uint32_t round_bit = (man_h >> 7) & 1;
     uint32_t sticky = (man_h & 0x7F) != 0 ? 1 : 0;
@@ -712,7 +728,8 @@ static TL_DEVICE unsigned char __tl_cvt_half_bits_to_e5m2(uint16_t h) {
 // half2 -> fp8x2 (software implementation for E4M3FN and E5M2 compatibility)
 TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_half2_to_fp8x2(
     const half2 src, const __maca_fp8_interpretation_t fp8_interpretation) {
-  __half2_raw raw = *reinterpret_cast<const __half2_raw *>(&src);
+  __half2_raw raw;
+  __builtin_memcpy(&raw, &src, sizeof(raw));
 
   if (fp8_interpretation == __MACA_E4M3) {
     // Use software conversion for E4M3FN to match PyTorch semantics
@@ -729,19 +746,29 @@ TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_half2_to_fp8x2(
   }
 }
 
-// Scalar fp8 -> half (native MACA intrinsic; single cvt on supported HW).
+// Scalar fp8 -> half.
+// E4M3FN uses software decoding so subnormals and NaN (0x7F/0xFF) match OCP.
 TL_DEVICE half
 __tl_cvt_fp8_to_half(const __maca_fp8_storage_t x,
                      const __maca_fp8_interpretation_t fp8_interpretation) {
+  if (fp8_interpretation == __MACA_E4M3) {
+    uint16_t bits = __tl_cvt_e4m3_bits_to_half_bits(x);
+    half out;
+    __builtin_memcpy(&out, &bits, sizeof(out));
+    return out;
+  }
   __half_raw raw = __maca_cvt_fp8_to_halfraw(x, fp8_interpretation);
-  return *reinterpret_cast<half *>(&raw);
+  half out;
+  __builtin_memcpy(&out, &raw, sizeof(out));
+  return out;
 }
 
 // Scalar half -> fp8 (software implementation for E4M3FN and E5M2
 // compatibility).
 TL_DEVICE __maca_fp8_storage_t __tl_cvt_half_to_fp8(
     const half src, const __maca_fp8_interpretation_t fp8_interpretation) {
-  __half_raw raw = *reinterpret_cast<const __half_raw *>(&src);
+  __half_raw raw;
+  __builtin_memcpy(&raw, &src, sizeof(raw));
   if (fp8_interpretation == __MACA_E4M3) {
     return __tl_cvt_half_bits_to_e4m3_fn(raw.x);
   } else {
@@ -753,8 +780,8 @@ TL_DEVICE __maca_fp8_storage_t __tl_cvt_half_to_fp8(
 TL_DEVICE __maca_fp8_storage_t
 __tl_cvt_bfloat16_to_fp8(const __maca_bfloat16 src,
                          const __maca_fp8_interpretation_t fp8_interpretation) {
-  __maca_bfloat16_raw raw =
-      *reinterpret_cast<const __maca_bfloat16_raw *>(&src);
+  __maca_bfloat16_raw raw;
+  __builtin_memcpy(&raw, &src, sizeof(raw));
   return __maca_cvt_bfloat16raw_to_fp8(raw, __MACA_SATFINITE,
                                        fp8_interpretation);
 }
@@ -763,15 +790,25 @@ __tl_cvt_bfloat16_to_fp8(const __maca_bfloat16 src,
 TL_DEVICE __maca_bfloat16
 __tl_cvt_fp8_to_bfloat16(const __maca_fp8_storage_t x,
                          const __maca_fp8_interpretation_t fp8_interpretation) {
+  if (fp8_interpretation == __MACA_E4M3) {
+    __maca_fp8_e4m3 e4;
+    e4.__x = x;
+    return __float2bfloat16(tl::__cvt_fp8_e4m3_to_float(e4));
+  }
   __half_raw hr = __maca_cvt_fp8_to_halfraw(x, fp8_interpretation);
-  return __float2bfloat16(__half2float(*reinterpret_cast<half *>(&hr)));
+  half h;
+  __builtin_memcpy(&h, &hr, sizeof(h));
+  return __float2bfloat16(__half2float(h));
 }
 
 // e4m3x2 -> bfloat162
 TL_DEVICE __maca_bfloat162
 __tl_cvt_e4m3x2_to_bfloat162(const __maca_fp8x2_storage_t x) {
-  half2 tmp = __maca_cvt_fp8x2_to_halfraw2(x, __MACA_E4M3);
-  return __float22bfloat162_rn(make_float2((float)tmp.x, (float)tmp.y));
+  __maca_fp8_e4m3 lo_e4, hi_e4;
+  lo_e4.__x = static_cast<unsigned char>(x & 0xFFU);
+  hi_e4.__x = static_cast<unsigned char>((x >> 8U) & 0xFFU);
+  return __floats2bfloat162_rn(tl::__cvt_fp8_e4m3_to_float(lo_e4),
+                               tl::__cvt_fp8_e4m3_to_float(hi_e4));
 }
 
 // e5m2x2 -> bfloat162
@@ -781,12 +818,12 @@ __tl_cvt_e5m2x2_to_bfloat162(const __maca_fp8x2_storage_t x) {
   return __float22bfloat162_rn(make_float2((float)tmp.x, (float)tmp.y));
 }
 
-// bfloat162 -> e4m3x2
+// bfloat162 -> e4m3x2 / e5m2x2
 TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_bfloat162_to_fp8x2(
     const __maca_bfloat162 src,
     const __maca_fp8_interpretation_t fp8_interpretation) {
-  __maca_bfloat162_raw raw =
-      *reinterpret_cast<const __maca_bfloat162_raw *>(&src);
+  __maca_bfloat162_raw raw;
+  __builtin_memcpy(&raw, &src, sizeof(raw));
   return __maca_cvt_bfloat16raw2_to_fp8x2(raw, __MACA_SATFINITE,
                                           fp8_interpretation);
 }
@@ -797,8 +834,17 @@ TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_bfloat162_to_fp8x2(
 
 // e8m0 -> float
 TL_DEVICE float __tl_cvt_e8m0_to_float(const unsigned char src) {
-  unsigned int bits = (static_cast<unsigned int>(src) << 23);
-  return *reinterpret_cast<float *>(&bits);
+  uint32_t bits;
+  if (src == 0xFFU) {
+    bits = 0x7FC00000U; // Quiet NaN
+  } else if (src == 0x00U) {
+    bits = 0x00400000U; // 2^-127 (float32 subnormal)
+  } else {
+    bits = static_cast<uint32_t>(src) << 23U;
+  }
+  float out;
+  __builtin_memcpy(&out, &bits, sizeof(out));
+  return out;
 }
 
 // e8m0 -> bfloat16
@@ -818,31 +864,29 @@ __tl_cvt_e8m0x2_to_bfloat162(const __maca_fp8x2_storage_t src) {
 
 // int8 -> e8m0
 TL_DEVICE unsigned char __tl_cvt_int8_to_e8m0(const int8_t src) {
-  if (src == 0) {
-    return 0U;
-  }
-  const float f_val = static_cast<float>(src > 0 ? src : -src);
-  return __tl_cvt_float_to_e8m0(f_val);
+  return __tl_cvt_integral_to_e8m0(src);
 }
 
 // int -> e8m0
 TL_DEVICE unsigned char __tl_cvt_int_to_e8m0(const int src) {
-  if (src == 0) {
-    return 0U;
-  }
-  const float f_val = static_cast<float>(src > 0 ? src : -src);
-  return __tl_cvt_float_to_e8m0(f_val);
+  return __tl_cvt_integral_to_e8m0(src);
 }
 
-// float -> e8m0
+// float -> e8m0 (round |src| towards +infinity, saturate to 2^127, NaN -> 0xFF)
 TL_DEVICE unsigned char __tl_cvt_float_to_e8m0(const float src) {
-  unsigned int bits = *reinterpret_cast<const unsigned int *>(&src);
-  unsigned int exponent = (bits >> 23) & 0xFF;
-  unsigned int mantissa = bits & 0x7FFFFF;
-  if (mantissa > 0 && exponent < 0xFF) {
-    exponent += 1;
+  uint32_t bits;
+  __builtin_memcpy(&bits, &src, sizeof(bits));
+  uint32_t exponent = (bits >> 23U) & 0xFFU;
+  uint32_t mantissa = bits & 0x7FFFFFU;
+  if (exponent == 0xFFU && mantissa != 0U) {
+    return 0xFFU;
   }
-  return static_cast<unsigned char>(exponent);
+  // Subnormals up to 2^-127 (mantissa <= 2^22) clip to exponent 0 (2^-127).
+  if (exponent != 0xFFU && mantissa != 0U &&
+      (exponent != 0U || mantissa > 0x400000U)) {
+    ++exponent;
+  }
+  return static_cast<unsigned char>(exponent == 0xFFU ? 0xFEU : exponent);
 }
 
 // float2 -> e8m0x2
@@ -853,15 +897,24 @@ TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_float2_to_e8m0x2(const float2 src) {
          (static_cast<__maca_fp8x2_storage_t>(hi) << 8);
 }
 
-// double -> e8m0
+// double -> e8m0 (convert binary64 directly without narrowing through float32)
 TL_DEVICE unsigned char __tl_cvt_double_to_e8m0(const double src) {
-  return __tl_cvt_float_to_e8m0(static_cast<float>(src));
+  uint64_t bits;
+  __builtin_memcpy(&bits, &src, sizeof(bits));
+  int exponent = static_cast<int>((bits >> 52U) & 0x7FFULL);
+  bool inexact = (bits & 0xFFFFFFFFFFFFFULL) != 0ULL;
+  if (exponent == 0x7FF && inexact) {
+    return 0xFFU;
+  }
+  int e8 = (exponent == 0) ? 0 : (exponent - 1023 + 127 + (inexact ? 1 : 0));
+  return static_cast<unsigned char>(
+      (exponent == 0x7FF || e8 > 254) ? 0xFE : (e8 < 0 ? 0 : e8));
 }
 
 // double2 -> e8m0x2
 TL_DEVICE __maca_fp8x2_storage_t __tl_cvt_double2_to_e8m0x2(const double2 src) {
-  unsigned char lo = __tl_cvt_double_to_e8m0(static_cast<float>(src.x));
-  unsigned char hi = __tl_cvt_double_to_e8m0(static_cast<float>(src.y));
+  unsigned char lo = __tl_cvt_double_to_e8m0(src.x);
+  unsigned char hi = __tl_cvt_double_to_e8m0(src.y);
   return static_cast<__maca_fp8x2_storage_t>(lo) |
          (static_cast<__maca_fp8x2_storage_t>(hi) << 8);
 }

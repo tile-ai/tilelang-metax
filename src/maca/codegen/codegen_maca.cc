@@ -1807,7 +1807,7 @@ void CodeGenTileLangMACA::VisitExpr_(const CastNode *op, std::ostream &os) {
       tl::IsMacaVectorizableFP8(from_ty)) {
     bool is_e4m3 = from_ty.is_float8_e4m3() || from_ty.is_float8_e4m3fn();
     std::string interp = is_e4m3 ? "__MACA_E4M3" : "__MACA_E5M2";
-    os << "half_t(__tl_cvt_fp8_to_half((" << PrintExpr(op->value) << "), "
+    os << "half_t(__tl_cvt_fp8_to_half((" << PrintExpr(op->value) << ").v.__x, "
        << interp << "))";
     return;
   }
@@ -1817,18 +1817,18 @@ void CodeGenTileLangMACA::VisitExpr_(const CastNode *op, std::ostream &os) {
     bool is_e4m3 = target_ty.is_float8_e4m3() || target_ty.is_float8_e4m3fn();
     std::string interp = is_e4m3 ? "__MACA_E4M3" : "__MACA_E5M2";
     this->PrintType(target_ty, os);
-    os << "::bitcast(__tl_cvt_half_to_fp8((" << PrintExpr(op->value)
-       << ").to_half(), " << interp << "))";
+    os << "::bitcast(__tl_cvt_half_to_fp8((" << PrintExpr(op->value) << "), "
+       << interp << "))";
     return;
   }
 
-  // Scalar fp8 <-> bfloat16: same idea, via the native/PTX helpers.
+  // Scalar fp8 <-> bfloat16: same idea, via the MACA __tl_cvt helpers.
   if (from_ty.is_scalar() && cast_round.empty() && target_ty.is_bfloat16() &&
       tl::IsMacaVectorizableFP8(from_ty)) {
     bool is_e4m3 = from_ty.is_float8_e4m3() || from_ty.is_float8_e4m3fn();
     std::string interp = is_e4m3 ? "__MACA_E4M3" : "__MACA_E5M2";
     os << "bfloat16_t(__tl_cvt_fp8_to_bfloat16((" << PrintExpr(op->value)
-       << "), " << interp << "))";
+       << ").v.__x, " << interp << "))";
     return;
   }
 
@@ -1838,12 +1838,13 @@ void CodeGenTileLangMACA::VisitExpr_(const CastNode *op, std::ostream &os) {
     std::string interp = is_e4m3 ? "__MACA_E4M3" : "__MACA_E5M2";
     this->PrintType(target_ty, os);
     os << "::bitcast(__tl_cvt_bfloat16_to_fp8((" << PrintExpr(op->value)
-       << ").to_maca_bfloat16(), " << interp << "))";
+       << "), " << interp << "))";
     return;
   }
 
-  // Emit simple C-style type conversion.
-  if (from_ty.is_scalar())
+  // Emit simple C-style type conversion for scalar casts without custom
+  // rounding; annotated scalar casts must go through round_is_supported().
+  if (from_ty.is_scalar() && cast_round.empty())
     return CodeGenC::VisitExpr_(op, os);
 
   // We could emit make_float4 like calls, but the emitted code looks
@@ -1896,20 +1897,19 @@ void CodeGenTileLangMACA::VisitExpr_(const CastNode *op, std::ostream &os) {
     if (!(from_ty.is_float() && from_ty.bits() == 32)) {
       return false;
     }
-    // E8M0 is deliberately absent: its helpers round towards +infinity
-    // unconditionally, so they cannot honour a requested mode.
-    return target_ty.is_float16() || target_ty.is_bfloat16() ||
-           tl::IsMacaVectorizableFP8(target_ty) || target_ty.is_float4_e2m1fn();
+    // MACA only has stochastic-rounding lowering for vectorizable FP8
+    // (E4M3/E5M2); E8M0 rounds towards +infinity unconditionally and
+    // FP16/BF16/FP4 have no stochastic-rounding helpers on MACA.
+    return tl::IsMacaVectorizableFP8(target_ty);
   };
   if (!round_is_supported()) {
     LOG(FATAL)
         << "round '" << cast_round << "' is not supported for a cast from "
         << from_ty << " to " << target_ty
-        << ". Supported combinations: round='rn' from float32 to tfloat32; "
-           "round='rs' with an rbits operand, "
-           "from float32 to float16, bfloat16, float8_e4m3*, "
-           "float8_e5m2 or float4_e2m1fn; or any dtype pair without a "
-           "round annotation.";
+        << ". Supported combinations on MACA: round='rn' from float32 to "
+           "tfloat32; round='rs' with an rbits operand, from float32 to "
+           "float8_e4m3* or float8_e5m2; or any dtype pair without a round "
+           "annotation.";
   }
 
   // Handle conversion from float16 to float32
@@ -4674,9 +4674,10 @@ inline void PrintConst(const FloatImmNode *op, std::ostream &os,
     os << temp.str();
     return;
   }
-  // Type code is kFloat8_e5m2 or kE4M4Float
+  // Type code is kFloat8_* or kFloat4_*
   if (op->dtype.is_float8() || op->dtype.is_float4()) {
-    // e5m2 inf/NaN have no float-literal spelling; emit the bit pattern.
+    // e5m2 and e8m0 inf/NaN have no float-literal spelling; emit the bit
+    // pattern directly via ::bitcast.
     if (op->dtype.is_float8_e5m2() && std::isinf(op->value)) {
       p->PrintType(op->dtype, os);
       os << "::bitcast(" << (op->value < 0 ? "0xfc" : "0x7c") << ")";
@@ -4685,6 +4686,16 @@ inline void PrintConst(const FloatImmNode *op, std::ostream &os,
     if (op->dtype.is_float8_e5m2() && std::isnan(op->value)) {
       p->PrintType(op->dtype, os);
       os << "::bitcast(0x7e)";
+      return;
+    }
+    if (op->dtype.is_float8_e8m0fnu() && std::isinf(op->value)) {
+      p->PrintType(op->dtype, os);
+      os << "::bitcast(0xfe)";
+      return;
+    }
+    if (op->dtype.is_float8_e8m0fnu() && std::isnan(op->value)) {
+      p->PrintType(op->dtype, os);
+      os << "::bitcast(0xff)";
       return;
     }
     p->PrintType(op->dtype, os);

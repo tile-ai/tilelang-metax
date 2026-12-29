@@ -269,6 +269,33 @@ TL_DEVICE float __cvt_fp8_e5m2_to_float(__maca_fp8_e5m2 x) {
   return *reinterpret_cast<float *>(&bits);
 }
 
+// Round float32 to TF32 (10 explicit mantissa bits) using round-to-nearest-even
+// on the low 13 bits, matching PTX `cvt.rn{.satfinite}.tf32.f32`.
+template <bool kSat> TL_DEVICE float __tl_cvt_f32_to_tf32_rn(float src) {
+  uint32_t bits;
+  __builtin_memcpy(&bits, &src, sizeof(bits));
+  const uint32_t sign = bits & 0x80000000U;
+  const uint32_t abs_bits = bits & 0x7FFFFFFFU;
+  uint32_t out_bits;
+  if (abs_bits > 0x7F800000U) {
+    out_bits = (bits | 0x00400000U) & 0xFFFFE000U;
+  } else if (abs_bits == 0x7F800000U) {
+    out_bits = kSat ? (sign | 0x7F7FE000U) : bits;
+  } else {
+    const uint32_t lsb = (abs_bits >> 13U) & 1U;
+    uint32_t rounded = (abs_bits + (0x00000FFFU + lsb)) & 0xFFFFE000U;
+    if constexpr (kSat) {
+      if (rounded >= 0x7F800000U) {
+        rounded = 0x7F7FE000U;
+      }
+    }
+    out_bits = sign | rounded;
+  }
+  float out;
+  __builtin_memcpy(&out, &out_bits, sizeof(out));
+  return out;
+}
+
 struct fp8_e4_t {
   using value_t = __maca_fp8_e4m3;
   value_t v;
