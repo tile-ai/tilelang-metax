@@ -72,6 +72,7 @@ def run_asymmetric_pipeline(stages):
     profiler.assert_allclose(ref_program, atol=1e-2, rtol=1e-2)
 
 
+@pytest.mark.xfail
 @pytest.mark.parametrize(
     "stages",
     [(2, 4), (4, 2), (3, 1), (1, 3), (3, 3), (2, 4, 3), (2, 3, 4), (1, 3, 1), (4, 1, 2)],

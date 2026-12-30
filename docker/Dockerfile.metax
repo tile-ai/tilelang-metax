@@ -1,11 +1,20 @@
-FROM cr.metax-tech.com/public-library/maca-pytorch:3.8.0.11-torch2.10-py312-ubuntu24.04-amd64
+FROM cr.metax-tech.com/public-library/maca-pytorch:3.11.0.7-torch2.13-py312-ubuntu24.04-amd64
 
-WORKDIR /root
-
-ENV DEBIAN_FRONTEND=noninteractive
+ENV USE_MACA=ON \
+    MACA_EXT_MPS_MODE=1 \
+    MACA_EXT_PRIORITY_QUEUE_POLICY=0x111 \
+    UV_VENV_CLEAR=1 \
+    UV_NO_BUILD_ISOLATION=1 \
+    CMAKE_C_COMPILER_LAUNCHER=ccache \
+    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    UV_INDEX="http://mirrors.aliyun.com/pypi/simple" \
+    PATH="/opt/conda/bin:${PATH}"
 
 RUN apt-get update && apt-get install -y git cmake ccache
 
-ENV USE_MACA=ON PATH="/opt/conda/bin:${PATH}"
+RUN conda install -y uv==0.13.15
 
-CMD bash
+RUN pip install setuptools_scm
+
+RUN mkdir /.config /.cache /.local /.metax /.triton /.tilelang /mxlog && \
+    chmod 777 /.config /.cache /.local /.metax /.triton /.tilelang /mxlog

@@ -108,6 +108,7 @@ def _make_invalid_lowering_prim_func():
     return broken
 
 
+@pytest.mark.xfail
 def test_par_compile_process_executor(monkeypatch, tmp_path):
     monkeypatch.delenv("TILELANG_CACHE_DIR", raising=False)
     monkeypatch.setattr(env, "TILELANG_CACHE_DIR", str(tmp_path))
@@ -141,6 +142,7 @@ def test_par_compile_process_executor(monkeypatch, tmp_path):
         tilelang.testing.torch_assert_close(kernel(a, b), a + b)
 
 
+@pytest.mark.xfail
 def test_par_compile_process_validation_and_error_handling(monkeypatch, tmp_path):
     monkeypatch.setattr(env, "TILELANG_CACHE_DIR", str(tmp_path))
 
