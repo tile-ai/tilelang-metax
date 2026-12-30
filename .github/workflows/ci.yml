@@ -429,6 +429,11 @@ jobs:
 
       - name: Run MACA examples with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
         if: contains(matrix.runner.toolkit, 'MACA')
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          NUMEXPR_NUM_THREADS: "1"
         run: |
           cd testing
           PYTEST=(
@@ -485,6 +490,11 @@ jobs:
       - name: Run MACA tests with Python ${{ matrix.python-version }} (${{ matrix.runner.toolkit }})
         id: maca-tests
         if: contains(matrix.runner.toolkit, 'MACA')
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          NUMEXPR_NUM_THREADS: "1"
         run: |
           cd testing
           PYTEST=(
