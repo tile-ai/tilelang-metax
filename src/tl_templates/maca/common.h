@@ -1245,7 +1245,7 @@ TL_DEVICE unsigned long long pack_float2_as_uint64(float a, float b) {
 // Packed x2 element-wise math helpers
 //
 // Each operation (add2, sub2, mul2, fma2, max2, min2, abs2) is provided for:
-//   1. float2          (FP32x2, scalar lanes -- no MACA f32 packed SDK API)
+//   1. float2          (FP32x2, packed multiply or per-lane operations)
 //   2. maca_bfloat162  (BF16x2, MACA SDK __h*2 intrinsics)
 //   3. half2           (FP16x2, MACA SDK __h*2 intrinsics)
 // =========================================================================
@@ -1292,7 +1292,16 @@ TL_DEVICE half2 sub2(half2 a, half2 b) { return __hsub2(a, b); }
 // --- mul2 ----------------------------------------------------------------
 
 TL_DEVICE float2 mul2(float2 a, float2 b) {
-  return make_float2(a.x * b.x, a.y * b.y);
+#if __has_builtin(__builtin_mxc_pk_fma_f32)
+  // MXCC can lower a vector multiply to a packed FMA with +0, losing -0.
+  // Adding -0 preserves the product's sign for both zeros under RN.
+  using Vec = float __attribute__((ext_vector_type(2)));
+  Vec product = __builtin_mxc_pk_fma_f32(Vec{a.x, a.y}, Vec{b.x, b.y},
+                                        Vec{-0.0f, -0.0f});
+  return make_float2(product[0], product[1]);
+#else
+  return make_float2(__fmul_rn(a.x, b.x), __fmul_rn(a.y, b.y));
+#endif
 }
 
 TL_DEVICE maca_bfloat162 mul2(maca_bfloat162 a, maca_bfloat162 b) {

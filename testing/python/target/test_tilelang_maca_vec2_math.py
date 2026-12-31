@@ -12,17 +12,19 @@ def _maca_common_h_path() -> pathlib.Path:
 
 
 def test_maca_common_h_separates_fast_mul2_fma2_from_strict_rn():
-    """Keep ordinary FP32 operators contractible and explicit RN operations separate."""
+    """Check the packed fast path and separate explicit RN operations."""
     src = _maca_common_h_path().read_text()
 
     def _body(sig_regex: str) -> str:
-        m = re.search(sig_regex + r"\s*\{([^}]*)\}", src, re.S)
+        m = re.search(sig_regex + r"\s*\{(.*?)\}(?=\n)", src, re.S)
         assert m is not None, f"Definition not found for {sig_regex}"
         return m.group(1)
 
     mul2_body = _body(r"TL_DEVICE\s+float2\s+mul2\s*\(\s*float2\s+a\s*,\s*float2\s+b\s*\)")
-    assert "__fmul_rn" not in mul2_body, f"mul2(float2, float2) must not call __fmul_rn: {mul2_body}"
-    assert "a.x * b.x" in mul2_body and "a.y * b.y" in mul2_body
+    fast_mul, fallback = mul2_body.split("#else")
+    assert "__builtin_mxc_pk_fma_f32(" in fast_mul
+    assert "__fmul_rn" not in fast_mul
+    assert "__fmul_rn" in fallback
 
     fma2_body = _body(r"TL_DEVICE\s+float2\s+fma2\s*\(\s*float2\s+a\s*,\s*float2\s+b\s*,\s*float2\s+c\s*\)")
     assert "__fmaf_rn" not in fma2_body, f"fma2(float2, float2, float2) must not call __fmaf_rn: {fma2_body}"
@@ -63,6 +65,35 @@ def _is_maca_gpu_available() -> bool:
         return pathlib.Path("/opt/maca").exists()
     except Exception:
         return False
+
+
+@pytest.mark.skipif(not _is_maca_gpu_available(), reason="Requires MetaX MACA GPU")
+@pytest.mark.parametrize("fast_math", [False, True])
+@pytest.mark.parametrize("explicit", [False, True], ids=["vectorized", "mul2"])
+def test_maca_fp32x2_mul_signed_zero(fast_math, explicit):
+    """A packed multiply must preserve the XOR of the operand signs for zero."""
+    import torch
+
+    @T.prim_func
+    def main(A: T.Tensor((128,), T.float32), B: T.Tensor((128,), T.float32), C: T.Tensor((128,), T.float32)):
+        with T.Kernel(1, threads=64):
+            base = T.get_thread_binding() * 2
+            if explicit:
+                idx = T.Ramp(base, 1, 2)
+                C[idx] = T.mul2(A[idx], B[idx])
+            else:
+                for j in T.vectorized(2):
+                    C[base + j] = A[base + j] * B[base + j]
+
+    kernel = tilelang.compile(
+        main, out_idx=[2], target="maca", pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: fast_math}
+    )
+    assert "tl::mul2(" in kernel.get_kernel_source()
+    a = torch.tensor([-0.0, 0.0, 1.0, -1.0, 0.0, -0.0, -0.0, -0.0], dtype=torch.float32).repeat(16)
+    b = torch.tensor([1.0, -1.0, -0.0, -0.0, 1.0, -1.0, -0.0, 0.0], dtype=torch.float32).repeat(16)
+    actual = kernel(a.cuda(), b.cuda()).cpu()
+    # Floating-point equality alone considers +0 and -0 equal.
+    assert torch.equal(actual.view(torch.int32), (a * b).view(torch.int32))
 
 
 @pytest.mark.skipif(not _is_maca_gpu_available(), reason="Requires MetaX MACA GPU")
