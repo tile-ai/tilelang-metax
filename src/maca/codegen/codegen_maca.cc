@@ -3411,6 +3411,11 @@ bool CodeGenTileLangMACA::TryEmitPackedMathCall_(const Call &call,
   // the correct native type (__nv_bfloat162 or __half2) and cast the
   // result back to uint1 to avoid the ambiguous uint1 bridge overload.
   std::string op_name = packed_name;
+  // Explicit T.fma2 promises fusion even when MXCC disables contraction.
+  if (call->op.same_as(tl::fma2()) && call->dtype.is_float() &&
+      call->dtype.bits() == 32) {
+    op_name = "fma2_rn";
+  }
   std::vector<PrimExpr> packed_args(call->args.begin(), call->args.end());
   if (call->op.same_as(tl::add2()) && call->args.size() == 2) {
     // Keep explicit packed helper trees on the same fused path for the
@@ -3487,7 +3492,7 @@ bool CodeGenTileLangMACA::HandleLateIntrinsicCall(const CallNode *op,
     std::vector<PrimExpr> args(op->args.begin(), op->args.end());
     DataType t = op->dtype;
     if (!t.is_scalar() && CanEmitPackedX2MathMACA(t)) {
-      EmitPackedX2Call(is_fma ? "fma2" : "mul2", t, args, os);
+      EmitPackedX2Call(is_fma ? "fma2_rn" : "mul2_rn", t, args, os);
       return true;
     }
     MACAIEEEMath math_func;

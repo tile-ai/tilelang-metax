@@ -1245,7 +1245,7 @@ TL_DEVICE unsigned long long pack_float2_as_uint64(float a, float b) {
 // Packed x2 element-wise math helpers
 //
 // Each operation (add2, sub2, mul2, fma2, max2, min2, abs2) is provided for:
-//   1. float2          (FP32x2, scalar lanes -- no MACA f32 packed SDK API)
+//   1. float2          (FP32x2, packed multiply or per-lane operations)
 //   2. maca_bfloat162  (BF16x2, MACA SDK __h*2 intrinsics)
 //   3. half2           (FP16x2, MACA SDK __h*2 intrinsics)
 // =========================================================================
@@ -1292,7 +1292,16 @@ TL_DEVICE half2 sub2(half2 a, half2 b) { return __hsub2(a, b); }
 // --- mul2 ----------------------------------------------------------------
 
 TL_DEVICE float2 mul2(float2 a, float2 b) {
+#if __has_builtin(__builtin_mxc_pk_fma_f32)
+  // MXCC can lower a vector multiply to a packed FMA with +0, losing -0.
+  // Adding -0 preserves the product's sign for both zeros under RN.
+  using Vec = float __attribute__((ext_vector_type(2)));
+  Vec product = __builtin_mxc_pk_fma_f32(Vec{a.x, a.y}, Vec{b.x, b.y},
+                                        Vec{-0.0f, -0.0f});
+  return make_float2(product[0], product[1]);
+#else
   return make_float2(__fmul_rn(a.x, b.x), __fmul_rn(a.y, b.y));
+#endif
 }
 
 TL_DEVICE maca_bfloat162 mul2(maca_bfloat162 a, maca_bfloat162 b) {
@@ -1301,10 +1310,22 @@ TL_DEVICE maca_bfloat162 mul2(maca_bfloat162 a, maca_bfloat162 b) {
 
 TL_DEVICE half2 mul2(half2 a, half2 b) { return __hmul2(a, b); }
 
+// --- mul2_rn (explicit T.fmul round-to-nearest boundary) -----------------
+
+TL_DEVICE float2 mul2_rn(float2 a, float2 b) {
+  return make_float2(__fmul_rn(a.x, b.x), __fmul_rn(a.y, b.y));
+}
+
+TL_DEVICE maca_bfloat162 mul2_rn(maca_bfloat162 a, maca_bfloat162 b) {
+  return __hmul2_rn(a, b);
+}
+
+TL_DEVICE half2 mul2_rn(half2 a, half2 b) { return __hmul2_rn(a, b); }
+
 // --- fma2 ----------------------------------------------------------------
 
 TL_DEVICE float2 fma2(float2 a, float2 b, float2 c) {
-  return make_float2(__fmaf_rn(a.x, b.x, c.x), __fmaf_rn(a.y, b.y, c.y));
+  return make_float2(a.x * b.x + c.x, a.y * b.y + c.y);
 }
 
 TL_DEVICE maca_bfloat162 fma2(maca_bfloat162 a, maca_bfloat162 b,
@@ -1321,6 +1342,19 @@ template <typename T> TL_DEVICE T fast_min(T a, T b) { return b < a ? b : a; }
 template <> TL_DEVICE float fast_min(float a, float b) { return fminf(a, b); }
 
 TL_DEVICE half2 fma2(half2 a, half2 b, half2 c) { return __hfma2(a, b, c); }
+
+// --- fma2_rn (explicit T.fma round-to-nearest boundary) ------------------
+
+TL_DEVICE float2 fma2_rn(float2 a, float2 b, float2 c) {
+  return make_float2(__fmaf_rn(a.x, b.x, c.x), __fmaf_rn(a.y, b.y, c.y));
+}
+
+TL_DEVICE maca_bfloat162 fma2_rn(maca_bfloat162 a, maca_bfloat162 b,
+                                 maca_bfloat162 c) {
+  return __hfma2(a, b, c);
+}
+
+TL_DEVICE half2 fma2_rn(half2 a, half2 b, half2 c) { return __hfma2(a, b, c); }
 
 TL_DEVICE fp8_e4_t max(fp8_e4_t lhs, fp8_e4_t rhs) {
   return fp8_e4_t(fmaxf(static_cast<float>(lhs), static_cast<float>(rhs)));
