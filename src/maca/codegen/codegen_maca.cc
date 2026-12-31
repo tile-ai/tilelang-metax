@@ -829,6 +829,11 @@ void CodeGenTileLangMACA::PrintType(DataType t, std::ostream &os) { // NOLINT(*)
         //
         ICHECK_EQ(lanes % 2, 0) << "only support even lane for half type";
         os << "uint" << lanes / 2;
+      } else if (lanes <= 16) {
+        ICHECK_EQ(lanes % 4, 0)
+            << "only support (mod 4 = 0) lanes for half type of more than 8 "
+               "lanes";
+        os << "ulonglong" << lanes / 4;
       } else {
         fail = true;
       }
@@ -1592,9 +1597,10 @@ void CodeGenTileLangMACA::PrintVecElemStore(const std::string &vec, DataType t,
       stream << ac << "=";
       // Do not read the first undef lane.
       if (i % 4 != 0) {
-        stream << ac << " & ~(0x000000ff << " << i % 4 * 8 << ") |";
+        stream << ac << " & ~(0x000000ffu << " << i % 4 * 8 << ") |";
       }
-      stream << "(" << value << " << " << i % 4 * 8 << ");\n";
+      stream << "((static_cast<unsigned int>(" << value << ") & 0xffu) << "
+             << i % 4 * 8 << ");\n";
     } else {
       ICHECK(t.lanes() == 32);
       std::string ac = vec + "." + access[i / 8];
@@ -2890,7 +2896,7 @@ void CodeGenTileLangMACA::VisitExpr_(const CallNode *op, std::ostream &os) {
        << ", " << PrintExpr(op->args[1]) << "))";
   } else if (op->op.same_as(tl::ballot())) {
     ICHECK_EQ(op->args.size(), 1U) << "tl.ballot expects <predicate>.";
-    os << "((unsigned long long)__ballot_sync(0xFFFFFFFFu, "
+    os << "((unsigned long long)__ballot_sync(0xFFFFFFFFFFFFFFFFULL, "
        << PrintExpr(op->args[0]) << "))";
   } else if (op->op.same_as(tl::activemask())) {
     ICHECK(op->args.empty()) << "tl.activemask takes no arguments.";
@@ -3014,11 +3020,20 @@ void CodeGenTileLangMACA::VisitExpr_(const CallNode *op, std::ostream &os) {
     DataType mask_dtype = op->args[0].dtype();
     ICHECK(mask_dtype.is_int() || mask_dtype.is_uint())
         << "T.__fns expects an integer mask argument, but got " << mask_dtype;
-    ICHECK(mask_dtype.bits() == 32)
-        << "T.__fns expects a 32-bit integer mask argument, but got "
+    ICHECK(mask_dtype.bits() == 32 || mask_dtype.bits() == 64)
+        << "T.__fns expects a 32-bit or 64-bit integer mask argument, but got "
         << mask_dtype;
-    os << "__fns64(" << PrintExpr(op->args[0]) << ", " << PrintExpr(op->args[1])
-       << ", " << PrintExpr(op->args[2]) << ")";
+    if (mask_dtype.bits() == 32) {
+      // Zero-extend 32-bit masks so signed int32 masks with bit 31 set do not
+      // sign-extend into Wave64 lanes 32..63.
+      os << "__fns64(static_cast<unsigned long long>(static_cast<unsigned int>("
+         << PrintExpr(op->args[0]) << ")), " << PrintExpr(op->args[1]) << ", "
+         << PrintExpr(op->args[2]) << ")";
+    } else {
+      os << "__fns64(static_cast<unsigned long long>(" << PrintExpr(op->args[0])
+         << "), " << PrintExpr(op->args[1]) << ", " << PrintExpr(op->args[2])
+         << ")";
+    }
   } else if (op->op.same_as(tl::ldg32())) {
     need_copy_h_ = true;
     // Explicit 32-bit global memory load: load_global_32(ptr) or
@@ -4476,30 +4491,15 @@ void CodeGenTileLangMACA::VisitExpr_(const BroadcastNode *op,
     os << ')';
     return;
   }
-  if (op->dtype.is_float() && op->dtype.bits() == 32 &&
-      op->dtype.lanes() == 8) {
+  if ((op->dtype.is_float() || op->dtype.is_tfloat32()) &&
+      op->dtype.bits() == 32 &&
+      (op->dtype.lanes() == 6 || op->dtype.lanes() == 8)) {
     std::string v = PrintExpr(op->value);
-    os << "make_ulonglong4(";
-    for (int i = 0; i < 4; ++i) {
+    os << "make_ulonglong" << (op->dtype.lanes() / 2) << "(";
+    for (int i = 0; i < op->dtype.lanes() / 2; ++i) {
       if (i != 0)
         os << ", ";
       os << "tl::pack_float2_as_uint64(" << v << ", " << v << ")";
-    }
-    os << ')';
-    return;
-  }
-
-  // Each ulonglong4 component holds two float32 lanes. Bit-cast the float2
-  // temporary without taking its address, which NVRTC rejects.
-  if (op->dtype.is_float() && op->dtype.bits() == 32 &&
-      op->dtype.lanes() == 8) {
-    std::string v = PrintExpr(op->value);
-    os << "make_ulonglong4(";
-    for (int i = 0; i < 4; ++i) {
-      if (i != 0)
-        os << ", ";
-      os << "__builtin_bit_cast(uint64_t, make_float2(" << v << ", " << v
-         << "))";
     }
     os << ')';
     return;
@@ -4822,14 +4822,15 @@ void CodeGenTileLangMACA::PrintVecElemLoadExpr(DataType t, int i,
     return;
   }
   if (t.bits() == 8 && (t.is_int() || t.is_uint())) {
-    if (!(t.lanes() == 2 || t.lanes() == 3)) {
-      if (i != 0) {
-        os << "|";
-      }
-      os << "((0x000000ff << " << i * 8 << ") & (" << value << " << " << i * 8
-         << "))";
-      return;
+    if (i == 0) {
+      os << "make_";
+      PrintType(t, os);
+      os << "(";
     }
+    os << "(" << (t.is_uint() ? "unsigned char" : "signed char") << ")("
+       << value << ")";
+    os << (i == t.lanes() - 1 ? ")" : ",");
+    return;
   }
 
   if (t.is_float16()) {
@@ -4838,14 +4839,21 @@ void CodeGenTileLangMACA::PrintVecElemLoadExpr(DataType t, int i,
       PrintType(t, os);
       os << '(';
     }
-    if (i % 2 == 0) {
-      os << "__pack_half2(" << value;
-    } else {
-      os << "," << value << ")";
-      if (i != t.lanes() - 1) {
-        os << ",";
+    if (t.lanes() <= 8) {
+      if (i % 2 == 0) {
+        os << "__pack_half2(" << value;
       } else {
-        os << ")";
+        os << "," << value << ")";
+        os << (i != t.lanes() - 1 ? "," : ")");
+      }
+    } else {
+      if (i % 4 == 0) {
+        os << "tl::pack_float16x4(" << value;
+      } else if (i % 4 < 3) {
+        os << "," << value;
+      } else {
+        os << "," << value << ")";
+        os << (i != t.lanes() - 1 ? "," : ")");
       }
     }
     return;
@@ -4857,15 +4865,38 @@ void CodeGenTileLangMACA::PrintVecElemLoadExpr(DataType t, int i,
       PrintType(t, os);
       os << '(';
     }
+    if (t.lanes() <= 8) {
+      if (i % 2 == 0) {
+        os << "__pack_maca_bfloat162(" << value;
+      } else {
+        os << "," << value << ")";
+        os << (i != t.lanes() - 1 ? "," : ")");
+      }
+    } else {
+      if (i % 4 == 0) {
+        os << "tl::pack_bfloat16x4(" << value;
+      } else if (i % 4 < 3) {
+        os << "," << value;
+      } else {
+        os << "," << value << ")";
+        os << (i != t.lanes() - 1 ? "," : ")");
+      }
+    }
+    return;
+  }
+
+  if ((t.is_float() || t.is_tfloat32()) && t.bits() == 32 &&
+      (t.lanes() == 6 || t.lanes() == 8)) {
+    if (i == 0) {
+      os << "make_";
+      PrintType(t, os);
+      os << "(";
+    }
     if (i % 2 == 0) {
-      os << "__pack_bfloat162(" << value;
+      os << "tl::pack_float2_as_uint64(" << value;
     } else {
       os << "," << value << ")";
-      if (i != t.lanes() - 1) {
-        os << ",";
-      } else {
-        os << ")";
-      }
+      os << (i != t.lanes() - 1 ? "," : ")");
     }
     return;
   }

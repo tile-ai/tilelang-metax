@@ -5,6 +5,7 @@
 
 #include "./maca_fp8.h"
 #include "common.h"
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
 
@@ -93,20 +94,20 @@ template <typename T> struct PrintTraits<T *> {
   }
 };
 
-template <typename T> __device__ void debug_print_var(const char *msg, T var) {
+template <typename T> TL_DEVICE void debug_print_var(const char *msg, T var) {
   PrintTraits<T>::print_var(msg, var);
 }
 
 template <typename T>
-__device__ void debug_print_buffer_value(const char *msg, const char *buf_name,
-                                         int index, T var) {
+TL_DEVICE void debug_print_buffer_value(const char *msg, const char *buf_name,
+                                        int index, T var) {
   PrintTraits<T>::print_buffer(msg, buf_name, index, var);
 }
 
 template <>
-__device__ void debug_print_buffer_value<uint16_t>(const char *msg,
-                                                   const char *buf_name,
-                                                   int index, uint16_t var) {
+TL_DEVICE void debug_print_buffer_value<uint16_t>(const char *msg,
+                                                  const char *buf_name,
+                                                  int index, uint16_t var) {
   printf("msg='%s' BlockIdx=(%d, %d, %d), ThreadIdx=(%d, %d, %d): buffer=%s, "
          "index=%d, dtype=uint16_t value=%u\n",
          msg, blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, threadIdx.y,
@@ -123,7 +124,7 @@ TL_DEVICE void device_assert_with_msg(bool cond, const char *msg) {
 }
 
 // Specialization for msg-only debug print
-__device__ void debug_print_msg(const char *msg) {
+TL_DEVICE void debug_print_msg(const char *msg) {
   printf("msg='%s' BlockIdx=(%d, %d, %d), ThreadIdx=(%d, %d, %d)\n", msg,
          blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, threadIdx.y,
          threadIdx.z);

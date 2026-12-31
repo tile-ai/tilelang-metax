@@ -944,6 +944,10 @@ def _as_uint64_mask(mask: int | PrimExpr) -> PrimExpr:
     return mask
 
 
+_as_warp_mask = _as_uint64_mask if _IS_MACA_AVAILABLE else _as_uint32_mask
+_MATCH_RET_DTYPE = "uint64" if _IS_MACA_AVAILABLE else "uint32"
+
+
 def shfl_xor(
     value: int | PrimExpr | tirx.Call,
     delta: int | PrimExpr | tirx.Call,
@@ -953,9 +957,7 @@ def shfl_xor(
     """XOR-swap ``value`` across lanes (``__shfl_xor_sync`` on CUDA,
     ``__shfl_xor`` on HIP — mask ignored on HIP).
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_xor_sync"), _as_uint64_mask(mask), value, delta, width)
-    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_xor_sync"), _as_uint32_mask(mask), value, delta, width)
+    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_xor_sync"), _as_warp_mask(mask), value, delta, width)
 
 
 def shfl_down(
@@ -967,9 +969,7 @@ def shfl_down(
     """Shift ``value`` down by ``delta`` lanes (``__shfl_down_sync`` on CUDA,
     ``__shfl_down`` on HIP).
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_down_sync"), _as_uint64_mask(mask), value, delta, width)
-    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_down_sync"), _as_uint32_mask(mask), value, delta, width)
+    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_down_sync"), _as_warp_mask(mask), value, delta, width)
 
 
 def shfl_up(
@@ -981,9 +981,7 @@ def shfl_up(
     """Shift ``value`` up by ``delta`` lanes (``__shfl_up_sync`` on CUDA,
     ``__shfl_up`` on HIP).
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_up_sync"), _as_uint64_mask(mask), value, delta, width)
-    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_up_sync"), _as_uint32_mask(mask), value, delta, width)
+    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_up_sync"), _as_warp_mask(mask), value, delta, width)
 
 
 def sync_threads(barrier_id: int = None, arrive_count: int = None):
@@ -1042,9 +1040,7 @@ def shfl_sync(
     ``width`` lanes (``__shfl_sync`` on CUDA, ``__shfl`` on HIP — mask ignored
     on HIP).
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_sync"), _as_uint64_mask(mask), value, srcLane, width)
-    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_sync"), _as_uint32_mask(mask), value, srcLane, width)
+    return tirx.call_intrin(value.dtype, tirx.op.Op.get("tl.shfl_sync"), _as_warp_mask(mask), value, srcLane, width)
 
 
 # ---------------------------------------------------------------------------
@@ -1093,7 +1089,7 @@ def any_sync(
         int32: Non-zero if any thread in the mask has a non-zero predicate.
     """
     predicate = _validate_predicate(predicate, "any_sync")
-    return tirx.call_intrin("int32", tirx.op.Op.get("tl.any_sync"), _as_uint32_mask(mask), predicate)
+    return tirx.call_intrin("int32", tirx.op.Op.get("tl.any_sync"), _as_warp_mask(mask), predicate)
 
 
 def all_sync(
@@ -1113,7 +1109,7 @@ def all_sync(
         int32: Non-zero if all threads in the mask have a non-zero predicate.
     """
     predicate = _validate_predicate(predicate, "all_sync")
-    return tirx.call_intrin("int32", tirx.op.Op.get("tl.all_sync"), _as_uint32_mask(mask), predicate)
+    return tirx.call_intrin("int32", tirx.op.Op.get("tl.all_sync"), _as_warp_mask(mask), predicate)
 
 
 def ballot_sync(
@@ -1131,7 +1127,7 @@ def ballot_sync(
         uint64: Bitmask with bit N set if lane N's predicate is non-zero.
     """
     predicate = _validate_predicate(predicate, "ballot_sync")
-    return tirx.call_intrin("uint64", tirx.op.Op.get("tl.ballot_sync"), _as_uint32_mask(mask), predicate)
+    return tirx.call_intrin("uint64", tirx.op.Op.get("tl.ballot_sync"), _as_warp_mask(mask), predicate)
 
 
 def ballot(predicate: int | PrimExpr) -> PrimExpr:
@@ -1196,9 +1192,7 @@ def match_any_sync(
     the calling lane's value. Lowers to ``__match_any_sync`` on CUDA
     (compute capability >= 7.0). Not supported on HIP.
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin("uint64", tirx.op.Op.get("tl.match_any_sync"), _as_uint64_mask(mask), value)
-    return tirx.call_intrin("uint32", tirx.op.Op.get("tl.match_any_sync"), _as_uint32_mask(mask), value)
+    return tirx.call_intrin(_MATCH_RET_DTYPE, tirx.op.Op.get("tl.match_any_sync"), _as_warp_mask(mask), value)
 
 
 def match_all_sync(
@@ -1212,9 +1206,7 @@ def match_all_sync(
     Callers can reconstruct the predicate as ``result != 0``. Not supported
     on HIP.
     """
-    if _IS_MACA_AVAILABLE:
-        return tirx.call_intrin("uint64", tirx.op.Op.get("tl.match_all_sync"), _as_uint64_mask(mask), value)
-    return tirx.call_intrin("uint32", tirx.op.Op.get("tl.match_all_sync"), _as_uint32_mask(mask), value)
+    return tirx.call_intrin(_MATCH_RET_DTYPE, tirx.op.Op.get("tl.match_all_sync"), _as_warp_mask(mask), value)
 
 
 def sync_grid():
